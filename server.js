@@ -31,8 +31,8 @@ init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,gender=$2,lang=$3,bio=$4,email=$5,photo=$6,interests=$7,coins=$8,earn=$9,pass=$10,reset_code=$11,reset_at=$12 WHERE id=$13',
- [u.name,u.gender,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.id])}
+ 'UPDATE soul_users SET name=$1,gender=$2,lang=$3,bio=$4,email=$5,photo=$6,interests=$7,avail=$8,coins=$9,earn=$10,pass=$11,reset_code=$12,reset_at=$13 WHERE id=$14',
+ [u.name,u.gender,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.avail||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.id])}
 function pub(u){return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',email:u.email||'',
  photo:u.photo||'',interests:u.interests||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0)}}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
@@ -113,7 +113,7 @@ const server=http.createServer((req,res)=>{
     if(pg)await q("DELETE FROM soul_friends WHERE a=$1 AND b=$2 AND status='pending'",[me,d.to]);
     else db.friends=db.friends.filter(f=>!(f.a===me&&f.b===d.to&&f.status==='pending'));
     return send(res,200,{ok:true})}
-  if(url==='/friends/accept'&&me){
+  if(url==='/friends/decline'&&me){const from=d.from||d.to;if(pg)await q("DELETE FROM soul_friends WHERE a=$1 AND b=$2 AND status='pending'",[from,me]);else db.friends=db.friends.filter(f=>!(f.a===from&&f.b===me&&f.status==='pending'));return send(res,200,{ok:true})}if(url==='/friends/accept'&&me){
     if(pg){await q("UPDATE soul_friends SET status='accepted' WHERE a=$1 AND b=$2",[d.from,me]);
       await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO UPDATE SET status=$3',[me,d.from,'accepted',Date.now()])}
     else{db.friends.forEach(f=>{if(f.a===d.from&&f.b===me)f.status='accepted'});

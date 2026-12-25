@@ -136,8 +136,8 @@ const server=http.createServer((req,res)=>{
   if(url==='/calllogs'&&me){
     let list=pg?await q('SELECT * FROM soul_calllogs WHERE a=$1 OR b=$1 ORDER BY at DESC LIMIT 30',[me])
       :db.calllogs.filter(c=>c.a===me||c.b===me).reverse().slice(0,30);
-    const users=await allUsers();const byId={};users.forEach(u=>byId[u.id]=u.name);
-    return send(res,200,{logs:list.map(c=>({...c,other_name:byId[c.a===me?c.b:c.a]||'Soul',
+    const users=await allUsers();const byId={};users.forEach(u=>byId[u.id]=u);
+    return send(res,200,{logs:list.map(c=>({...c,other_id:c.a===me?c.b:c.a,other_name:(byId[c.a===me?c.b:c.a]||{}).name||'Soul',other_photo:(byId[c.a===me?c.b:c.a]||{}).photo||'',
       missed:c.b===me&&c.status==='missed'}))})}
   if(url==='/wallet/recharge'&&me){
     const packs={25:50,50:100,100:200,200:410,500:1050};

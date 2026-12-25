@@ -7,7 +7,7 @@ async function q(sql,p){return (await pg.query(sql,p)).rows}
 let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[]};
 const clients={},waiting={audio:[],video:[]},calls={};
 function hash(p){return crypto.scryptSync(p,'soul-salt',32).toString('hex')}
-function token(u){return Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+30*864e5})).toString('base64')}
+function token(u){return Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+3650*864e5})).toString('base64')}
 function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer ','');
  const d=JSON.parse(Buffer.from(t,'base64').toString());return d.exp>Date.now()?d.id:null}catch(e){return null}}
 function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'*'});res.end(JSON.stringify(o))}

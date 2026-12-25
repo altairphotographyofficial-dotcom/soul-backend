@@ -23,6 +23,7 @@ async function init(){if(!pg)return;
  CREATE TABLE IF NOT EXISTS soul_notifs(id TEXT PRIMARY KEY,user_id TEXT,text TEXT,at BIGINT);
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS email TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS photo TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS avail TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS interests TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS reset_code TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS reset_at BIGINT`)}
@@ -32,7 +33,7 @@ async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE
 async function saveUser(u){if(pg)await q(
  'UPDATE soul_users SET name=$1,gender=$2,lang=$3,bio=$4,email=$5,photo=$6,interests=$7,coins=$8,earn=$9,pass=$10,reset_code=$11,reset_at=$12 WHERE id=$13',
  [u.name,u.gender,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.id])}
-function pub(u){return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',email:u.email||'',
+function pub(u){return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',email:u.email||'',
  photo:u.photo||'',interests:u.interests||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0)}}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
  :[...db.users].sort((a,b)=>b.at-a.at)}
@@ -95,7 +96,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/profile'&&me){const u=await getUser(me);
     u.name=d.name||u.name;u.gender=d.gender||u.gender;u.lang=d.lang||u.lang;
     u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;
-    if(d.photo!==undefined)u.photo=d.photo;await saveUser(u);
+    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;await saveUser(u);
     return send(res,200,{ok:true,user:pub(u)})}
   if(url==='/users'&&me){const meU=await getUser(me);let users=await allUsers();
     users=users.filter(u=>u.id!==me);

@@ -108,6 +108,10 @@ const server=http.createServer((req,res)=>{
     const meU=await getUser(me);await notify(d.to,'🤝 '+meU.name+' friend request anuppinaanga');
     push(d.to,{type:'friend_request',from:me});
     return send(res,200,{ok:true})}
+  if(url==='/friends/cancel'&&me){
+    if(pg)await q("DELETE FROM soul_friends WHERE a=$1 AND b=$2 AND status='pending'",[me,d.to]);
+    else db.friends=db.friends.filter(f=>!(f.a===me&&f.b===d.to&&f.status==='pending'));
+    return send(res,200,{ok:true})}
   if(url==='/friends/accept'&&me){
     if(pg){await q("UPDATE soul_friends SET status='accepted' WHERE a=$1 AND b=$2",[d.from,me]);
       await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO UPDATE SET status=$3',[me,d.from,'accepted',Date.now()])}

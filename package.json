@@ -1,0 +1,1 @@
+{"name":"soul-backend","version":"1.0.0","main":"server.js","scripts":{"start":"node server.js"},"dependencies":{"pg":"^8.23.1","ws":"^8.23.4"}}

@@ -38,7 +38,8 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_calllogs ADD COLUMN IF NOT EXISTS hearts_deducted INT DEFAULT 0;
  ALTER TABLE soul_calllogs ADD COLUMN IF NOT EXISTS earn_amount NUMERIC DEFAULT 0;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS fcm_token TEXT;
- ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS dnd_until BIGINT DEFAULT 0`)}
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS dnd_until BIGINT DEFAULT 0;
+ CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`)}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
@@ -59,8 +60,18 @@ async function sendEmail(to,subject,text){
   headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},
   body:JSON.stringify({from:process.env.RESEND_FROM||'Soul <onboarding@resend.dev>',to:[to],subject,text})});
   return r.ok}catch(e){return false}}
-/* ---- FCM HTTP v1 (FIREBASE_SERVICE_ACCOUNT env JSON, secret code-la illa) ---- */
-let _fcmAccess={token:'',exp:0};
+/* ---- FCM HTTP v1: env JSON illa admin endpoint vazhiya DB config (secret code-la illa) ---- */
+let _fcmAccess={token:'',exp:0},_fcmSa=null;
+function parseSa(v){try{const sa=typeof v==='string'?JSON.parse(v):v;
+ return sa&&sa.project_id&&sa.client_email&&sa.private_key?sa:null}catch(e){return null}}
+async function getFcmSa(){
+ if(_fcmSa)return _fcmSa;
+ _fcmSa=parseSa(process.env.FIREBASE_SERVICE_ACCOUNT||'');
+ if(_fcmSa)return _fcmSa;
+ if(pg){try{await q('CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)');
+  const r=await q("SELECT value FROM soul_config WHERE key='firebase_service_account'");
+  if(r[0])_fcmSa=parseSa(r[0].value)}catch(e){console.log('fcm config load failed')}}
+ return _fcmSa}
 function b64url(x){return Buffer.from(x).toString('base64').replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_')}
 async function fcmAccessToken(sa){
  if(_fcmAccess.token&&_fcmAccess.exp>Date.now()+60000)return _fcmAccess.token;
@@ -77,9 +88,9 @@ async function fcmAccessToken(sa){
  return _fcmAccess.token}
 async function sendFcmCall(peerUser,data){
  try{
-  if(!process.env.FIREBASE_SERVICE_ACCOUNT||!peerUser||!peerUser.fcm_token)return false;
+  const sa=await getFcmSa();
+  if(!sa||!peerUser||!peerUser.fcm_token)return false;
   if(Number(peerUser.dnd_until||0)>Date.now())return false; /* Do Not Disturb */
-  const sa=JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
   const at=await fcmAccessToken(sa);
   const r=await fetch('https://fcm.googleapis.com/v1/projects/'+sa.project_id+'/messages:send',{
    method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
@@ -103,7 +114,7 @@ const server=http.createServer((req,res)=>{
   try{
   if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls after verification. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
-    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!process.env.FIREBASE_SERVICE_ACCOUNT})}
+    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa())})}
   if(url==='/register'){
     const users=await allUsers();
     d.phone=normPhone(d.phone);d.email=(d.email||'').trim().toLowerCase();
@@ -318,6 +329,16 @@ const server=http.createServer((req,res)=>{
     if(pg)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'',me,d.about||'',d.reason||'',Date.now()]);
     return send(res,200,{ok:true})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u)})}
+  if(url==='/admin/fcm-config'){
+    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(req.method!=='POST')return send(res,405,{error:'POST only'});
+    if(!pg)return send(res,503,{error:'database illa'});
+    const sa=parseSa(d.serviceAccount||d.firebase_service_account||d.value||'');
+    if(!sa)return send(res,400,{error:'invalid service account JSON'});
+    await q('CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)');
+    await q("INSERT INTO soul_config(key,value,updated_at) VALUES('firebase_service_account',$1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",[JSON.stringify(sa),Date.now()]);
+    _fcmSa=sa;_fcmAccess={token:'',exp:0};
+    return send(res,200,{ok:true,fcm:true,project_id:sa.project_id})}
   if(url==='/admin/verify'){
     if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});

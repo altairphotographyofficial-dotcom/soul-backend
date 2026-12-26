@@ -14,10 +14,15 @@ function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Acces
 function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(const ws of set)if(ws.readyState===1){try{ws.send(JSON.stringify(m));ok=true}catch(e){}}return ok}
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
 function presenceOfUser(u){if(!u)return'offline';
- if(u.gender!=='Male'&&(String(u.avail||'').toLowerCase()==='off'||Number(u.dnd_until||0)>Date.now()))return'offline';
+ const avail=String(u.avail||'').toLowerCase();
+ if(Number(u.dnd_until||0)>Date.now())return'offline';
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
- if(at&&Date.now()-at<=50000)return st==='away'?'away':(st==='background'?'offline':'available');
- if(!at&&isOnline(u.id))return'available';
+ if(at&&Date.now()-at<=50000){
+  if(st==='background')return'offline';
+  if(st==='chat'||st==='souls')return'available';
+  if(u.gender!=='Male'&&(avail.indexOf('audio')>=0||avail.indexOf('video')>=0))return'available';
+  return'away'}
+ if(!at&&isOnline(u.id))return'away';
  return'offline'}
 async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;const pr=presenceOfUser(u);const m={type:'presence',id:String(id),online:pr!=='offline',avail:u.avail||'',presence:pr,last_seen:(presenceMem[id]?presenceMem[id].at:Number(u.last_seen||0)),dnd_until:Number(u.dnd_until||0)};for(const uid in clients)if(String(uid)!==String(id))push(uid,m)}catch(e){}}
 async function init(){if(!pg)return;
@@ -163,7 +168,7 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,message:'Password changed ✅ Login pannunga'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u)})}
-  if(url==='/presence'&&me){const st=d.state==='background'?'background':(d.state==='away'?'away':'active');const at=Date.now();
+  if(url==='/presence'&&me){const st=['background','away','chat','souls'].includes(d.state)?d.state:'active';const at=Date.now();
     presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;await saveUser(u)}
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);

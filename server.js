@@ -171,14 +171,14 @@ const server=http.createServer((req,res)=>{
     const invCode=String(d.invite_code||'').trim().toUpperCase();
     if(invCode){const inviter=users.find(x=>(x.invite_code||makeInviteCode(x))===invCode);
       if(inviter&&inviter.id!==u.id){u.invited_by=inviter.id;await saveUser(u);
-        if(inviter.gender==='Male'){inviter.free_video_mins=Number(inviter.free_video_mins||0)+2;
-          const t={id:Date.now()+'inv',user_id:inviter.id,kind:'invite_reward',coins:0,rupees:0,note:'2 min free video call',at:Date.now()};
+        if(inviter.gender==='Male'){inviter.free_video_mins=Number(inviter.free_video_mins||0)+5;
+          const t={id:Date.now()+'inv',user_id:inviter.id,kind:'invite_reward',coins:0,rupees:0,note:'5 min free video call',at:Date.now()};
           if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
-          await notify(inviter.id,'🎁 Invite reward: 2 minutes free video call add aayiduchu')}
+          await notify(inviter.id,'🎁 Invite reward: 5 minutes free video call added')}
         else{inviter.earn=Number(inviter.earn||0)+20;
           const t={id:Date.now()+'inv',user_id:inviter.id,kind:'invite_earning',coins:0,rupees:20,note:'Invite reward',at:Date.now()};
           if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
-          await notify(inviter.id,'🎁 Invite reward: ₹20 earnings-la add aayiduchu')}
+          await notify(inviter.id,'🎁 Invite reward: ₹20 added to your earnings')}
         await saveUser(inviter)}}
     // notify opposite gender users: new soul joined
     for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)

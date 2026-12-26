@@ -293,6 +293,7 @@ const server=http.createServer((req,res)=>{
     let list=pg?await q('SELECT * FROM soul_txns WHERE user_id=$1 ORDER BY at DESC LIMIT 50',[me])
       :db.txns.filter(t=>t.user_id===me).reverse();
     const u=await getUser(me);
+    list=list.filter(t=>String(t.kind||'')!=='message'); /* message Hearts deduction chat/wallet-la show aaga koodadhu */
     /* Female earnings transactions: earned amount mattum, Hearts loss illa */
     if(u&&u.gender!=='Male')list=list.filter(t=>Number(t.rupees||0)>0&&Number(t.coins||0)>=0&&/earn|bonus|reward/i.test(String(t.kind||'')));
     return send(res,200,{txns:list})}
@@ -403,9 +404,32 @@ const server=http.createServer((req,res)=>{
       if(seq.some(x=>{const n=x.replace(/\D/g,'');return n.length>=10&&n.length<=15}))
         return send(res,403,{error:'Phone number share panna mudiyaadhu. Safety-kaaga Souls chat-laye pesunga.'});
     }
+    const sender0=await getUser(me),peer0=await getUser(d.to);
+    if(!sender0||!peer0)return send(res,404,{error:'Soul account not found'});
+    const chargeable=plain.trim()&&!/^__(TYPING|REACT|GIFT)__/.test(plain);
+    let coinsAfter=null;
+    if(chargeable&&sender0.gender==='Male'){
+      /* Ovvoru real message-kum 2 Hearts backend-la deduct. Chat-la deduction text show panna maatom;
+         top total Hearts balance mattum update aagum. Typing/reaction/gift-ku indha charge illa. */
+      if(pg){const rows=await q('UPDATE soul_users SET coins=coins-2 WHERE id=$1 AND gender=$2 AND coins>=2 RETURNING coins',[me,'Male']);
+        if(!rows.length)return send(res,402,{error:'Not enough Hearts. Buy Hearts first'});
+        coinsAfter=Number(rows[0].coins)}
+      else{if(Number(sender0.coins||0)<2)return send(res,402,{error:'Not enough Hearts. Buy Hearts first'});
+        sender0.coins=Number(sender0.coins)-2;coinsAfter=sender0.coins}
+      const t={id:Date.now()+'msg'+Math.random().toString(36).slice(2,7),user_id:me,kind:'message',coins:-2,rupees:1,note:'message',at:Date.now()};
+      try{if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t)}catch(e){}
+    }
     const m={id:Date.now()+'',from_id:me,to_id:d.to,text:d.text,at:Date.now(),delivered_at:0,seen_at:0};
-    if(pg)await q('INSERT INTO soul_messages(id,from_id,to_id,text,at,delivered_at,seen_at) VALUES($1,$2,$3,$4,$5,0,0)',[m.id,m.from_id,m.to_id,m.text,m.at]);
-    else db.messages.push(m);
+    try{
+      if(pg)await q('INSERT INTO soul_messages(id,from_id,to_id,text,at,delivered_at,seen_at) VALUES($1,$2,$3,$4,$5,0,0)',[m.id,m.from_id,m.to_id,m.text,m.at]);
+      else db.messages.push(m);
+    }catch(e){
+      if(coinsAfter!==null){ /* message save fail-na Hearts refund */
+        if(pg)await q('UPDATE soul_users SET coins=coins+2 WHERE id=$1',[me]).catch(()=>{});
+        else sender0.coins=Number(sender0.coins||0)+2;
+      }
+      throw e;
+    }
     const wsDelivered=push(d.to,{type:'message',message:m});
     if(wsDelivered){m.delivered_at=Date.now();
       if(pg)await q('UPDATE soul_messages SET delivered_at=$1 WHERE id=$2',[m.delivered_at,m.id]);
@@ -419,7 +443,7 @@ const server=http.createServer((req,res)=>{
         m.delivered_at=Date.now();
         if(pg)await q('UPDATE soul_messages SET delivered_at=$1 WHERE id=$2',[m.delivered_at,m.id]);
         push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}}catch(e){}}
-    return send(res,200,{message:m})}
+    return send(res,200,coinsAfter===null?{message:m}:{message:m,coins:coinsAfter})}
   if(url==='/gift'&&me){const coins=d.coins||10;const u=await getUser(me);
     if(u.gender==='Male'&&u.coins<coins)return send(res,402,{error:'Coins pathaadhu'});
     if(u.gender==='Male'){u.coins=Number(u.coins)-coins;await saveUser(u)}

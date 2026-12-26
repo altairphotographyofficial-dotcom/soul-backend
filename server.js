@@ -14,17 +14,12 @@ function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Acces
 function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(const ws of set)if(ws.readyState===1){try{ws.send(JSON.stringify(m));ok=true}catch(e){}}return ok}
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
 function presenceOfUser(u){if(!u)return'offline';
- const avail=String(u.avail||'').toLowerCase();
  if(Number(u.dnd_until||0)>Date.now())return'offline';
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
- if(at&&Date.now()-at<=50000){
-  if(st==='background')return'offline';
-  if(st==='chat'||st==='souls')return'available';
-  if(u.gender!=='Male'&&(avail.indexOf('audio')>=0||avail.indexOf('video')>=0))return'available';
-  return'away'}
- if(!at&&isOnline(u.id))return'away';
+ if(at&&Date.now()-at<=50000&&st&&st!=='background')return'available';
+ if(!at&&isOnline(u.id))return'available';
  return'offline'}
-async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;const pr=presenceOfUser(u);const m={type:'presence',id:String(id),online:pr!=='offline',avail:u.avail||'',presence:pr,last_seen:(presenceMem[id]?presenceMem[id].at:Number(u.last_seen||0)),dnd_until:Number(u.dnd_until||0)};for(const uid in clients)if(String(uid)!==String(id))push(uid,m)}catch(e){}}
+async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;const pr=presenceOfUser(u);const m={type:'presence',id:String(id),online:pr!=='offline',avail:u.avail||'',presence:pr,last_seen:0,dnd_until:Number(u.dnd_until||0)};for(const uid in clients)if(String(uid)!==String(id))push(uid,m)}catch(e){}}
 async function init(){if(!pg)return;
  await q(`CREATE TABLE IF NOT EXISTS soul_users(id TEXT PRIMARY KEY,name TEXT,phone TEXT UNIQUE,pass TEXT,gender TEXT,lang TEXT,bio TEXT,coins INT DEFAULT 0,earn NUMERIC DEFAULT 0,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_messages(id TEXT PRIMARY KEY,from_id TEXT,to_id TEXT,text TEXT,at BIGINT);
@@ -54,15 +49,19 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS last_seen BIGINT DEFAULT 0;
  ALTER TABLE soul_messages ADD COLUMN IF NOT EXISTS delivered_at BIGINT DEFAULT 0;
  ALTER TABLE soul_messages ADD COLUMN IF NOT EXISTS seen_at BIGINT DEFAULT 0;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS invite_code TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS invited_by TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS free_video_mins INT DEFAULT 0;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`)}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=$19,dnd_until=$20,presence_state=$21,last_seen=$22 WHERE id=$23',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.id])}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=$19,dnd_until=$20,presence_state=$21,last_seen=$22,invite_code=$23,invited_by=$24,free_video_mins=$25 WHERE id=$26',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.id])}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
-function pub(u){const pr=presenceOfUser(u);return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr!=='offline',presence:pr,last_seen:(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)),dnd_until:Number(u.dnd_until||0),email:u.email||'',
+function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
+function pub(u,showLastSeen){const pr=presenceOfUser(u);return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr!=='offline',presence:pr,last_seen:showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0,dnd_until:Number(u.dnd_until||0),invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',
  photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
  :[...db.users].sort((a,b)=>b.at-a.at)}
@@ -137,19 +136,31 @@ const server=http.createServer((req,res)=>{
       return send(res,409,{error:'Already registered. Login pannunga.',existing:true});
     const u={id:Date.now()+'',name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
      pass:hash(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',bio:'',photo:d.photo||'',
-     interests:d.interests||'',dob:d.dob||'',avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:(d.gender&&d.gender!=='Male')?'pending':'approved',voice_score:d.voice_score==null?null:Number(d.voice_score),voice_pitch:d.voice_pitch==null?null:Number(d.voice_pitch)};
-    if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)',
-      [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch]);
+     interests:d.interests||'',dob:d.dob||'',avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:(d.gender&&d.gender!=='Male')?'pending':'approved',voice_score:d.voice_score==null?null:Number(d.voice_score),voice_pitch:d.voice_pitch==null?null:Number(d.voice_pitch),invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
+    if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)',
+      [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins]);
     else db.users.push(u);
+    const invCode=String(d.invite_code||'').trim().toUpperCase();
+    if(invCode){const inviter=users.find(x=>(x.invite_code||makeInviteCode(x))===invCode);
+      if(inviter&&inviter.id!==u.id){u.invited_by=inviter.id;await saveUser(u);
+        if(inviter.gender==='Male'){inviter.free_video_mins=Number(inviter.free_video_mins||0)+2;
+          const t={id:Date.now()+'inv',user_id:inviter.id,kind:'invite_reward',coins:0,rupees:0,note:'2 min free video call',at:Date.now()};
+          if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
+          await notify(inviter.id,'🎁 Invite reward: 2 minutes free video call add aayiduchu')}
+        else{inviter.earn=Number(inviter.earn||0)+20;
+          const t={id:Date.now()+'inv',user_id:inviter.id,kind:'invite_earning',coins:0,rupees:20,note:'Invite reward',at:Date.now()};
+          if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
+          await notify(inviter.id,'🎁 Invite reward: ₹20 earnings-la add aayiduchu')}
+        await saveUser(inviter)}}
     // notify opposite gender users: new soul joined
     for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
       await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
-    return send(res,200,{token:token(u),user:pub(u)})}
+    return send(res,200,{token:token(u),user:pub(u,true)})}
   if(url==='/login'){const users=await allUsers();
     const lid=String(d.phone||'').trim().toLowerCase();const u=users.find(x=>normPhone(x.phone)===normPhone(lid)||(x.email||'').toLowerCase()===lid);
     if(!u)return send(res,404,{error:'Account illa. Sign Up pannunga.',notfound:true});
     if(u.pass!==hash(d.password||''))return send(res,401,{error:'Wrong password. Forgot Password try pannunga.'});
-    return send(res,200,{token:token(u),user:pub(u)})}
+    return send(res,200,{token:token(u),user:pub(u,true)})}
   if(url==='/forgot'){
     const users=await allUsers();
     const u=users.find(x=>x.email===(d.email||'').toLowerCase()||x.phone===d.email);
@@ -169,7 +180,7 @@ const server=http.createServer((req,res)=>{
     u.pass=hash(d.password);u.reset_code='';await saveUser(u);
     return send(res,200,{ok:true,message:'Password changed ✅ Login pannunga'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
-    return send(res,200,{user:pub(u)})}
+    return send(res,200,{user:pub(u,true)})}
   if(url==='/presence'&&me){const st=['background','away','chat','souls'].includes(d.state)?d.state:'active';const at=Date.now();
     presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;await saveUser(u)}
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
@@ -177,7 +188,7 @@ const server=http.createServer((req,res)=>{
     u.name=d.name||u.name;u.lang=d.lang||u.lang;
     u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
     if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);await saveUser(u);broadcastPresence(me);
-    return send(res,200,{ok:true,user:pub(u)})}
+    return send(res,200,{ok:true,user:pub(u,true)})}
   if(url==='/fcm-token'&&me){const t=String(d.token||'').trim();
     if(t.length<20||t.length>4096)return send(res,400,{error:'invalid fcm token'});
     const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
@@ -211,7 +222,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/friends'&&me){
     let fr=pg?await q('SELECT * FROM soul_friends WHERE a=$1 OR b=$1',[me])
       :db.friends.filter(f=>f.a===me||f.b===me);
-    const users=await allUsers();const byId={};users.forEach(u=>byId[u.id]=pub(u));
+    const users=await allUsers();const byId={};users.forEach(u=>byId[u.id]=pub(u,true));
     const friends=[],requests=[],sent=[];
     fr.forEach(f=>{const other=f.a===me?f.b:f.a;if(!byId[other])return;
       if(f.status==='accepted'&&f.a===me)friends.push(byId[other]);
@@ -247,7 +258,7 @@ const server=http.createServer((req,res)=>{
     const kind=d.kind==='video'?'video':'audio',cost=kind==='video'?50:10;
     const u=await getUser(me);
     // female souls earn, no coin check for female
-    if(u.gender==='Male'&&u.coins<cost)return send(res,402,{error:'Coins pathaadhu. Recharge pannunga 🪙'});
+    if(u.gender==='Male'&&u.coins<cost&&!(kind==='video'&&Number(u.free_video_mins||0)>0))return send(res,402,{error:'Coins pathaadhu. Recharge pannunga 🪙'});
     let peer=null;
     if(d.to){peer=d.to;
       if(peer===me)return send(res,400,{error:'Ungalukke call panna mudiyaadhu'});
@@ -256,6 +267,7 @@ const server=http.createServer((req,res)=>{
       if(peerU.verify_status==='pending')return send(res,403,{error:'Indha Soul innum admin approval pending-la irukaanga. Approve aanadhum call panna mudiyum',pendingApproval:true});
       if(peerU.verify_status==='rejected')return send(res,403,{error:'Indha Soul account approve aagala'});
       if(!availAllows(peerU,kind))return send(res,403,{error:'She is unavailable for '+kind+' call right now',unavailable:true});
+      if(presenceOfUser(peerU)==='offline')return send(res,403,{error:'Unavailable',unavailable:true});
       /* Peer WS ippo illanaalum call reject pannaadha: pendingCalls-la vechu
          avanga app open / WS reconnect / 4-sec poll-la ring pogum (60 sec). */
     } // direct friend call
@@ -263,12 +275,13 @@ const server=http.createServer((req,res)=>{
        Audio queue-la female wait panna male video kettalum match aagum (kind mismatch-la call nikkaadhu). */
       const all=await allUsers();const byId={};all.forEach(x=>byId[x.id]=x);
       const opp=x=>x&&x.verify_status!=='pending'&&x.verify_status!=='rejected'&&((u.gender==='Male')!==(x.gender==='Male'));
-      for(const k of [kind,kind==='video'?'audio':'video']){
-        const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&isOnline(id));
+      for(const k of [kind]){
+        const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&presenceOfUser(byId[id])==='available'&&!Object.values(calls).some(c=>c.a===id||c.b===id));
         if(idx>=0){peer=waiting[k].splice(idx,1)[0];break}}
       if(!peer){/* queue-la illana, online available opposite Soul-ku direct ring */
-        const cand=all.find(x=>x.id!==me&&opp(x)&&availAllows(x,kind)&&x.avail&&x.avail!=='off'&&
-          (x.avail.includes(kind)||x.avail==='audio/video')&&isOnline(x.id));
+        const candList=all.filter(x=>x.id!==me&&opp(x)&&availAllows(x,kind)&&x.avail&&x.avail!=='off'&&
+          (x.avail.includes(kind)||x.avail==='audio/video')&&presenceOfUser(x)==='available'&&!Object.values(calls).some(c=>c.a===x.id||c.b===x.id));
+        const cand=candList[Math.floor(Math.random()*candList.length)];
         if(cand)peer=cand.id}}
     if(peer){const callId=Date.now()+'';
       calls[callId]={a:me,b:peer,kind,started:Date.now(),charged:0,answered:false};
@@ -294,7 +307,11 @@ const server=http.createServer((req,res)=>{
     const ua=await getUser(c.a),ub=await getUser(c.b);
     const payer=ua&&ua.gender==='Male'?ua:(ub&&ub.gender==='Male'?ub:ua);
     const creator=payer===ua?ub:ua;
-    if(payer&&payer.gender==='Male'){payer.coins=Math.max(Number(payer.coins)-due,0);await saveUser(payer)}
+    let payDue=due;
+    if(payer&&payer.gender==='Male'&&c.kind==='video'&&Number(payer.free_video_mins||0)>0){
+      const freeMins=Math.min(Number(payer.free_video_mins),Math.ceil(due/perMin));
+      payDue=Math.max(0,due-freeMins*perMin);payer.free_video_mins=Number(payer.free_video_mins)-freeMins}
+    if(payer&&payer.gender==='Male'){payer.coins=Math.max(Number(payer.coins)-payDue,0);await saveUser(payer)}
     if(creator){creator.earn=Number(creator.earn||0)+due*0.05;await saveUser(creator)}
     const t={id:Date.now()+'',user_id:payer?payer.id:c.a,kind:'call',coins:-due,rupees:due*0.5,note:c.kind+' '+mins+'min',at:Date.now()};
     if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);
@@ -371,7 +388,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/report'&&me){
     if(pg)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'',me,d.about||'',d.reason||'',Date.now()]);
     return send(res,200,{ok:true})}
-  if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u)})}
+  if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true)})}
   if(url==='/admin/fcm-config'){
     if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});

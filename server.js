@@ -102,16 +102,41 @@ async function notify(userId,text){const n={id:Date.now()+Math.random()+'',user_
  if(pg)await q('INSERT INTO soul_notifs VALUES($1,$2,$3,$4)',[n.id,userId,text,n.at]);else db.notifs.push(n);
  push(userId,{type:'notif',text})}
 function maskEmail(v){const e=String(v||'').trim().toLowerCase(),a=e.indexOf('@');if(a<1)return'';return e[0]+'***'+e.slice(a)}
-async function sendEmail(to,subject,text){
- if(!process.env.RESEND_API_KEY)return{ok:false,error:'email_not_configured'};
- try{const r=await fetch('https://api.resend.com/emails',{method:'POST',
-  headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},
-  body:JSON.stringify({from:process.env.RESEND_FROM||'Souls <onboarding@resend.dev>',to:[to],subject,text})});
+let _emailCfg=null;
+async function emailConfig(){
+ if(_emailCfg)return _emailCfg;
+ if(process.env.BREVO_API_KEY)_emailCfg={provider:'brevo',api_key:process.env.BREVO_API_KEY,from:process.env.BREVO_FROM||process.env.RESEND_FROM||'',from_name:'Souls'};
+ else if(pg){try{await q('CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)');
+   const r=await q("SELECT value FROM soul_config WHERE key='email_config'");
+   if(r[0]){const c=JSON.parse(r[0].value);if(c&&c.api_key&&c.from)_emailCfg=c}}catch(e){console.log('email config load failed')}}
+ if(!_emailCfg&&process.env.RESEND_API_KEY)_emailCfg={provider:'resend',api_key:process.env.RESEND_API_KEY,from:process.env.RESEND_FROM||'Souls <onboarding@resend.dev>',from_name:'Souls'};
+ return _emailCfg}
+function emailFromDomain(cfg){return cfg?String(cfg.from||'').split('@').pop().replace(/>$/,'').trim():''}
+async function sendEmailOnce(cfg,to,subject,text){
+ if(cfg.provider==='brevo'){
+  const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',
+   headers:{'api-key':cfg.api_key,'Content-Type':'application/json',accept:'application/json'},
+   body:JSON.stringify({sender:{name:cfg.from_name||'Souls',email:String(cfg.from).replace(/.*<|>.*/g,'').trim()},
+    to:[{email:to}],subject,textContent:text})});
   if(r.ok)return{ok:true};
-  const detail=await r.text().catch(()=> '');
-  console.log('resend email failed',r.status,detail.slice(0,300));
-  return{ok:false,error:/domain|verify|testing emails|own email/i.test(detail)?'email_domain_not_verified':'email_send_failed',status:r.status}
- }catch(e){console.log('resend email error',e.message);return{ok:false,error:'email_send_failed'}}}
+  const detail=await r.text().catch(()=>'');
+  console.log('brevo email failed',r.status,detail.slice(0,300));
+  return{ok:false,error:/sender|not verified|unauthorized/i.test(detail)?'email_domain_not_verified':'email_send_failed',status:r.status}}
+ const r=await fetch('https://api.resend.com/emails',{method:'POST',
+  headers:{Authorization:'Bearer '+cfg.api_key,'Content-Type':'application/json'},
+  body:JSON.stringify({from:cfg.from,to:[to],subject,text})});
+ if(r.ok)return{ok:true};
+ const detail=await r.text().catch(()=>'');
+ console.log('resend email failed',r.status,detail.slice(0,300));
+ return{ok:false,error:/domain|verify|testing emails|own email/i.test(detail)?'email_domain_not_verified':'email_send_failed',status:r.status}}
+async function sendEmail(to,subject,text){
+ const cfg=await emailConfig();
+ if(!cfg)return{ok:false,error:'email_not_configured'};
+ /* onboarding@resend.dev = Resend account owner-ku mattum dhaan deliver aagum */
+ for(let i=0;i<2;i++){try{const r=await sendEmailOnce(cfg,to,subject,text);
+   if(r.ok||r.error==='email_domain_not_verified'||(r.status&&r.status<500))return r;
+  }catch(e){console.log('email send error',e.message);if(i===1)return{ok:false,error:'email_send_failed'}}}
+ return{ok:false,error:'email_send_failed'}}
 /* ---- FCM HTTP v1: env JSON illa admin endpoint vazhiya DB config (secret code-la illa) ---- */
 let _fcmAccess={token:'',exp:0},_fcmSa=null;
 function parseSa(v){try{const sa=typeof v==='string'?JSON.parse(v):v;
@@ -197,7 +222,7 @@ const server=http.createServer((req,res)=>{
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
-    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa()),google:!!(await googleWebClientId()),email:!!process.env.RESEND_API_KEY,email_from_domain:String(process.env.RESEND_FROM||'onboarding@resend.dev').split('@').pop().replace(/>$/,'')})}
+    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa()),google:!!(await googleWebClientId()),email:!!(await emailConfig()),email_provider:(await emailConfig()||{}).provider||'',email_from_domain:emailFromDomain(await emailConfig())})}
   if(url==='/google-config'){
     const cid=await googleWebClientId();
     return send(res,200,{configured:!!cid,web_client_id:cid})}
@@ -237,6 +262,15 @@ const server=http.createServer((req,res)=>{
     for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
       await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
     return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
+  if(url==='/auth/check'){
+    const users=await authUsers();
+    const _cid=String(d.phone||d.email||d.id||'').trim().toLowerCase(),_cp=normPhone(_cid);
+    const _byPhone=_cp?users.find(x=>normPhone(x.phone)===_cp):null;
+    const _byEmail=_cid.includes('@')?users.find(x=>String(x.email||'').trim().toLowerCase()===_cid):null;
+    const u=_byPhone||_byEmail;
+    if(!u)return send(res,200,{exists:false,message:'No Souls account found for this '+( _cp?'mobile number':'email')+'.'});
+    return send(res,200,{exists:true,field:_byPhone?'phone':'email',has_google:!!u.google_sub,email_masked:maskEmail(u.email),
+      message:'Account found. Enter your password to log in.'})}
   if(url==='/register'){
     const users=await authUsers();
     d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone);d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(d.phone.length!==10)return send(res,400,{error:'Enter a 10-digit mobile number'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female','Transgender'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
@@ -271,7 +305,7 @@ const server=http.createServer((req,res)=>{
     const _matches=users.filter(x=>(_lp&&normPhone(x.phone)===_lp)||String(x.email||'').trim().toLowerCase()===lid);
     if(!_matches.length)return send(res,404,{error:'Account not found. Please sign up.',notfound:true});
     const u=_matches.find(x=>verifyPass(d.password||'',x.pass));
-    if(!u)return send(res,401,{error:'Wrong password. Please try again or use Forgot Password.',existing:true});
+    if(!u)return send(res,401,{error:'Wrong password. This account already exists — enter your old password, or use Forgot Password'+(_matches.some(x=>x.google_sub)?' / Continue with Google':'')+'.',existing:true,has_google:_matches.some(x=>x.google_sub),email_masked:maskEmail((_matches.find(x=>x.email)||{}).email)});
     if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
     if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
@@ -601,6 +635,18 @@ const server=http.createServer((req,res)=>{
     await q("INSERT INTO soul_config(key,value,updated_at) VALUES('google_web_client_id',$1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",[cid,Date.now()]);
     _googleClientId=cid;
     return send(res,200,{ok:true,google:true})}
+  if(url==='/admin/email-config'){
+    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(req.method!=='POST')return send(res,405,{error:'POST only'});
+    if(!pg)return send(res,503,{error:'database illa'});
+    const cfg={provider:String(d.provider||'brevo').toLowerCase(),api_key:String(d.api_key||'').trim(),
+      from:String(d.from||'').trim(),from_name:String(d.from_name||'Souls').slice(0,60)};
+    if(!['brevo','resend'].includes(cfg.provider)||cfg.api_key.length<10||!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(cfg.from.replace(/.*<|>.*/g,'').trim()))
+      return send(res,400,{error:'invalid email config: provider brevo/resend, api_key, verified from email venum'});
+    await q('CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)');
+    await q("INSERT INTO soul_config(key,value,updated_at) VALUES('email_config',$1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",[JSON.stringify(cfg),Date.now()]);
+    _emailCfg=cfg;
+    return send(res,200,{ok:true,email:true,email_provider:cfg.provider,email_from_domain:emailFromDomain(cfg)})}
   if(url==='/admin/fcm-config'){
     if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});

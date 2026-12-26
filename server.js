@@ -5,7 +5,7 @@ if(process.env.DATABASE_URL){const {Pool}=require('pg');
  pg=new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false}})}
 async function q(sql,p){return (await pg.query(sql,p)).rows}
 let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[]};
-const clients={},waiting={audio:[],video:[]},calls={},pendingCalls={};
+const clients={},waiting={audio:[],video:[]},calls={},pendingCalls={},presenceMem={};
 function hash(p){return crypto.scryptSync(p,'soul-salt',32).toString('hex')}
 function token(u){return Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+3650*864e5})).toString('base64')}
 function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer ','');
@@ -13,7 +13,13 @@ function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer '
 function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'*'});res.end(JSON.stringify(o))}
 function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(const ws of set)if(ws.readyState===1){try{ws.send(JSON.stringify(m));ok=true}catch(e){}}return ok}
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
-async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;const on=isOnline(id);const m={type:'presence',id:String(id),online:on,avail:u.avail||'',presence:!on?'offline':(u.avail&&u.avail!=='off')?'available':'inapp'};for(const uid in clients)if(String(uid)!==String(id))push(uid,m)}catch(e){}}
+function presenceOfUser(u){if(!u)return'offline';
+ if(u.gender!=='Male'&&(String(u.avail||'').toLowerCase()==='off'||Number(u.dnd_until||0)>Date.now()))return'offline';
+ const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
+ if(at&&Date.now()-at<=50000)return st==='background'?'inapp':'available';
+ if(!at&&isOnline(u.id))return'available';
+ return'offline'}
+async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;const pr=presenceOfUser(u);const m={type:'presence',id:String(id),online:pr!=='offline',avail:u.avail||'',presence:pr,last_seen:(presenceMem[id]?presenceMem[id].at:Number(u.last_seen||0)),dnd_until:Number(u.dnd_until||0)};for(const uid in clients)if(String(uid)!==String(id))push(uid,m)}catch(e){}}
 async function init(){if(!pg)return;
  await q(`CREATE TABLE IF NOT EXISTS soul_users(id TEXT PRIMARY KEY,name TEXT,phone TEXT UNIQUE,pass TEXT,gender TEXT,lang TEXT,bio TEXT,coins INT DEFAULT 0,earn NUMERIC DEFAULT 0,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_messages(id TEXT PRIMARY KEY,from_id TEXT,to_id TEXT,text TEXT,at BIGINT);
@@ -39,15 +45,17 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_calllogs ADD COLUMN IF NOT EXISTS earn_amount NUMERIC DEFAULT 0;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS fcm_token TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS dnd_until BIGINT DEFAULT 0;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_state TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS last_seen BIGINT DEFAULT 0;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`)}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=$19,dnd_until=$20 WHERE id=$21',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.id])}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=$19,dnd_until=$20,presence_state=$21,last_seen=$22 WHERE id=$23',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.id])}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
-function pub(u){const on=isOnline(u.id);return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:on,presence:!on?'offline':(u.avail&&u.avail!=='off')?'available':'inapp',email:u.email||'',
+function pub(u){const pr=presenceOfUser(u);return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr!=='offline',presence:pr,last_seen:(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)),dnd_until:Number(u.dnd_until||0),email:u.email||'',
  photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
  :[...db.users].sort((a,b)=>b.at-a.at)}
@@ -155,10 +163,13 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,message:'Password changed ✅ Login pannunga'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u)})}
+  if(url==='/presence'&&me){const st=d.state==='background'?'background':'foreground';const at=Date.now();
+    presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;await saveUser(u)}
+    broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);
     u.name=d.name||u.name;u.lang=d.lang||u.lang;
     u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
-    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);await saveUser(u);if(d.avail!==undefined)broadcastPresence(me);
+    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);await saveUser(u);broadcastPresence(me);
     return send(res,200,{ok:true,user:pub(u)})}
   if(url==='/fcm-token'&&me){const t=String(d.token||'').trim();
     if(t.length<20||t.length>4096)return send(res,400,{error:'invalid fcm token'});

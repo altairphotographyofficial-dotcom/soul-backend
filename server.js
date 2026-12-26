@@ -5,11 +5,13 @@ if(process.env.DATABASE_URL){const {Pool}=require('pg');
  pg=new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false}})}
 async function q(sql,p){return (await pg.query(sql,p)).rows}
 let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[],reports:[]};
-const clients={},waiting={audio:[],video:[]},calls={},pendingCalls={},presenceMem={};
+const clients={},waiting={audio:[],video:[]},waitingAt={},calls={},pendingCalls={},presenceMem={};
 function hash(p){return crypto.scryptSync(p,'soul-salt',32).toString('hex')}
-function token(u){return Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+3650*864e5})).toString('base64')}
-function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer ','');
- const d=JSON.parse(Buffer.from(t,'base64').toString());return d.exp>Date.now()?d.id:null}catch(e){return null}}
+function hashNew(p){const salt=crypto.randomBytes(16).toString('hex');return 's2$'+salt+'$'+crypto.scryptSync(String(p||''),salt,32).toString('hex')}
+function verifyPass(p,stored){stored=String(stored||'');if(stored.startsWith('s2$')){const parts=stored.split('$');if(parts.length!==3)return false;const h=crypto.scryptSync(String(p||''),parts[1],32).toString('hex');return h.length===parts[2].length&&crypto.timingSafeEqual(Buffer.from(h),Buffer.from(parts[2]))}return stored===hash(p||'')}
+const AUTH_SECRET=process.env.AUTH_SECRET||process.env.ADMIN_KEY||'soul-admin-2026';
+function token(u){const body=Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+3650*864e5})).toString('base64url');const sig=crypto.createHmac('sha256',AUTH_SECRET).update(body).digest('base64url');return body+'.'+sig}
+function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer ','');const parts=t.split('.');if(parts.length!==2)return null;const sig=crypto.createHmac('sha256',AUTH_SECRET).update(parts[0]).digest('base64url');if(sig.length!==parts[1].length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(parts[1])))return null;const d=JSON.parse(Buffer.from(parts[0],'base64url').toString());return d.exp>Date.now()?String(d.id):null}catch(e){return null}}
 function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'*'});res.end(JSON.stringify(o))}
 function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(const ws of set)if(ws.readyState===1){try{ws.send(JSON.stringify(m));ok=true}catch(e){}}return ok}
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
@@ -87,8 +89,9 @@ async function saveUser(u){if(pg)await q(
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
-function pub(u,showLastSeen,view){const pr=view?view.presence:presenceOfUser(u);return{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),age:ageOfUser(u),account_status:u.account_status||'active',id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',
- photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved'};
+ if(!isSelf)return base;
+ return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
  :[...db.users].sort((a,b)=>b.at-a.at)}
 async function notify(userId,text){const n={id:Date.now()+Math.random()+'',user_id:userId,text,at:Date.now()};
@@ -145,11 +148,12 @@ async function sendFcmCall(peerUser,data,force){
   return true}catch(e){console.log('fcm error',e.message);return false}}
 function availAllows(u,kind){const a=String((u&&u.avail)||'');
  if(isBusyUser(u))return false;
+ if(u&&u.gender==='Male')return true; /* male-ku availability switch illa; female Live mattum check */
  if(a==='off')return false;
  if(!a)return true;
  return a==='audio/video'||a.includes(kind)}
 const server=http.createServer((req,res)=>{
- let body='';req.on('data',c=>body+=c);req.on('end',async()=>{
+ let body='';req.on('data',c=>{body+=c;if(body.length>1048576)req.destroy()});req.on('end',async()=>{
   if(req.method==='OPTIONS')return send(res,200,{});
   let d={};try{d=JSON.parse(body||'{}')}catch(e){}
   const url=req.url.split('?')[0],me=auth(req);
@@ -159,11 +163,11 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa())})}
   if(url==='/register'){
     const users=await allUsers();
-    d.phone=normPhone(d.phone);d.email=(d.email||'').trim().toLowerCase();d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
+    d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone);d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(d.phone.length!==10)return send(res,400,{error:'Enter a 10-digit mobile number'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female','Transgender'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
     if(users.find(x=>normPhone(x.phone)===d.phone||(d.email&&(x.email||'').toLowerCase()===d.email)))
       return send(res,409,{error:'Already registered. Login pannunga.',existing:true});
     const u={id:Date.now()+'',name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
-     pass:hash(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',bio:'',photo:d.photo||'',
+     pass:hashNew(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',bio:'',photo:d.photo||'',
      interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:(d.gender&&d.gender!=='Male')?'pending':'approved',voice_score:d.voice_score==null?null:Number(d.voice_score),voice_pitch:d.voice_pitch==null?null:Number(d.voice_pitch),invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
     if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)',
       [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age]);
@@ -183,17 +187,17 @@ const server=http.createServer((req,res)=>{
     // notify opposite gender users: new soul joined
     for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
       await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
-    return send(res,200,{token:token(u),user:pub(u,true)})}
+    return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/login'){const users=await allUsers();
-    const lid=String(d.phone||'').trim().toLowerCase();const u=users.find(x=>normPhone(x.phone)===normPhone(lid)||(x.email||'').toLowerCase()===lid);
+    const lid=String(d.phone||'').trim().toLowerCase();if(!lid||!d.password)return send(res,400,{error:'Enter mobile/email and password'});const u=users.find(x=>normPhone(x.phone)===normPhone(lid)||(x.email||'').toLowerCase()===lid);
     if(!u)return send(res,404,{error:'Account illa. Sign Up pannunga.',notfound:true});
-    if(u.pass!==hash(d.password||''))return send(res,401,{error:'Wrong password. Forgot Password try pannunga.'});
+    if(!verifyPass(d.password||'',u.pass))return send(res,401,{error:'Wrong password. Forgot Password try pannunga.'});if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
     if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
-    return send(res,200,{token:token(u),user:pub(u,true)})}
+    return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
     const users=await allUsers();
-    const u=users.find(x=>x.email===(d.email||'').toLowerCase()||x.phone===d.email);
+    const _fid=String(d.email||'').trim().toLowerCase();const u=users.find(x=>(x.email||'').toLowerCase()===_fid||normPhone(x.phone)===normPhone(_fid));
     if(!u||!u.email)return send(res,404,{error:'Indha email-la account illa'});
     const code=(''+Math.floor(100000+Math.random()*900000));
     u.reset_code=code;u.reset_at=Date.now();await saveUser(u);
@@ -203,14 +207,14 @@ const server=http.createServer((req,res)=>{
       message:emailed?'Code email-ku anuppiyachu 📧':'Code create aayachu, aana email pogala. Email domain verify pannanum.'})}
   if(url==='/reset'){
     const users=await allUsers();
-    const u=users.find(x=>x.email===(d.email||'').toLowerCase()||x.phone===d.email);
+    const _fid=String(d.email||'').trim().toLowerCase();const u=users.find(x=>(x.email||'').toLowerCase()===_fid||normPhone(x.phone)===normPhone(_fid));
     if(!u||!u.reset_code||u.reset_code!==d.code||Date.now()-Number(u.reset_at)>30*60000)
       return send(res,400,{error:'Code wrong illa expired'});
     if(!d.password||d.password.length<6)return send(res,400,{error:'Password minimum 6 characters'});
-    u.pass=hash(d.password);u.reset_code='';await saveUser(u);
+    u.pass=hashNew(d.password);u.reset_code='';await saveUser(u);
     return send(res,200,{ok:true,message:'Password changed ✅ Login pannunga'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
-    return send(res,200,{user:pub(u,true)})}
+    return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls'].includes(d.state)?d.state:'inapp';const at=Date.now();
     presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;
      if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
@@ -219,14 +223,14 @@ const server=http.createServer((req,res)=>{
      await saveUser(u)}
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);
-    u.name=d.name||u.name;u.lang=d.lang||u.lang;
+    if(d.name!==undefined){const _n=String(d.name||'').trim().slice(0,60);if(_n.length<3)return send(res,400,{error:'Enter your name'});u.name=_n}if(d.lang!==undefined)u.lang=String(d.lang||'Tamil').slice(0,40);
     u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
-    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);
+    if(d.bio!==undefined)u.bio=String(d.bio||'').slice(0,300);if(d.interests!==undefined)u.interests=String(d.interests||'').slice(0,300);const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));if(d.photo!==undefined&&_avOk(d.photo))u.photo=d.photo;if(d.avatar!==undefined&&_avOk(d.avatar)){u.avatar=d.avatar;u.photo=d.avatar}if(d.avail!==undefined){if(!['','off','audio','video','audio/video'].includes(String(d.avail).toLowerCase()))return send(res,400,{error:'Invalid availability'});u.avail=String(d.avail).toLowerCase()}if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);
     if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
     if(['everyone','friends','nobody'].includes(d.presence_privacy))u.presence_privacy=d.presence_privacy;
     if([1,2,5,10].includes(Number(d.away_after_min)))u.away_after_min=Number(d.away_after_min);
     await saveUser(u);broadcastPresence(me);
-    return send(res,200,{ok:true,user:pub(u,true)})}
+    return send(res,200,{ok:true,user:pub(u,true,null,true)})}
   if(url==='/fcm-token'&&me){const t=String(d.token||'').trim();
     const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     if(!t){if(pg)await q('UPDATE soul_users SET fcm_token=$1 WHERE id=$2',['',me]);else u.fcm_token='';return send(res,200,{ok:true,cleared:true})}
@@ -240,7 +244,7 @@ const server=http.createServer((req,res)=>{
     users.sort((a,b)=>((b.gender!==meU.gender)-(a.gender!==meU.gender))||(b.at-a.at));
     const top=users.slice(0,50),out=[];for(const x of top)out.push(pub(x,false,await presenceForViewer(x,me)));
     return send(res,200,{users:out})}
-  if(url==='/friends/request'&&me){
+  if(url==='/friends/request'&&me){if(!d.to||String(d.to)===String(me))return send(res,400,{error:'Invalid friend'});const _tu=await getUser(d.to);if(!_tu||_tu.account_status==='suspended'||_tu.account_status==='deleted')return send(res,404,{error:'Soul account illa'});const _blocked=pg?(await q('SELECT 1 FROM soul_blocks WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])).length:db.blocks.some(b=>(b.a===me&&b.b===d.to)||(b.a===d.to&&b.b===me));if(_blocked)return send(res,403,{error:'Blocked'});
     if(pg)await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO NOTHING',[me,d.to,'pending',Date.now()]);
     else if(!db.friends.find(f=>f.a===me&&f.b===d.to))db.friends.push({a:me,b:d.to,status:'pending',at:Date.now()});
     const meU=await getUser(me);await notify(d.to,'🤝 '+meU.name+' friend request anuppinaanga');
@@ -250,7 +254,7 @@ const server=http.createServer((req,res)=>{
     if(pg)await q("DELETE FROM soul_friends WHERE a=$1 AND b=$2 AND status='pending'",[me,d.to]);
     else db.friends=db.friends.filter(f=>!(f.a===me&&f.b===d.to&&f.status==='pending'));
     return send(res,200,{ok:true})}
-  if(url==='/friends/accept'&&me){
+  if(url==='/friends/accept'&&me){const _pend=pg?(await q("SELECT 1 FROM soul_friends WHERE a=$1 AND b=$2 AND status='pending'",[d.from,me])).length:db.friends.some(f=>f.a===d.from&&f.b===me&&f.status==='pending');if(!_pend)return send(res,404,{error:'Friend request illa'});
     if(pg){await q("UPDATE soul_friends SET status='accepted' WHERE a=$1 AND b=$2",[d.from,me]);
       await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO UPDATE SET status=$3',[me,d.from,'accepted',Date.now()])}
     else{db.friends.forEach(f=>{if(f.a===d.from&&f.b===me)f.status='accepted'});
@@ -271,6 +275,14 @@ const server=http.createServer((req,res)=>{
       else if(f.status==='pending'&&f.b===me)requests.push(byId[other]);
       else if(f.status==='pending'&&f.a===me)sent.push(byId[other])});
     return send(res,200,{friends,requests,sent})}
+  if(url==='/messages/unread'&&me){const reads=d.reads&&typeof d.reads==='object'?d.reads:{};const counts={};
+    for(const peer of Object.keys(reads).slice(0,100)){const since=Number(reads[peer]||0);
+      if(pg){const r=await q("SELECT count(*) c FROM soul_messages WHERE from_id=$1 AND to_id=$2 AND at>$3 AND text<>'__TYPING__' AND text NOT LIKE '__REACT__%' AND text NOT LIKE '__VOICE__%'",[peer,me,since]);counts[peer]=Number(r[0].c||0)}
+      else counts[peer]=db.messages.filter(m=>String(m.from_id)===String(peer)&&String(m.to_id)===String(me)&&Number(m.at||0)>since&&m.text!=='__TYPING__'&&!String(m.text||'').startsWith('__REACT__')&&!String(m.text||'').startsWith('__VOICE__')).length}
+    return send(res,200,{counts})}
+  if(url==='/blocks'&&me){let ids=pg?(await q('SELECT b FROM soul_blocks WHERE a=$1',[me])).map(r=>r.b):db.blocks.filter(b=>b.a===me).map(b=>b.b);
+    const out=[];for(const id of ids){const u=await getUser(id);if(u)out.push(pub(u,false,await presenceForViewer(u,me)))}return send(res,200,{blocks:out})}
+  if(url==='/unblock'&&me){if(pg)await q('DELETE FROM soul_blocks WHERE a=$1 AND b=$2',[me,d.to]);else db.blocks=db.blocks.filter(b=>!(b.a===me&&b.b===d.to));return send(res,200,{ok:true})}
   if(url==='/notifs'&&me){
     let list=pg?await q('SELECT * FROM soul_notifs WHERE user_id=$1 ORDER BY at DESC LIMIT 30',[me])
       :db.notifs.filter(n=>n.user_id===me).reverse().slice(0,30);
@@ -307,7 +319,7 @@ const server=http.createServer((req,res)=>{
       if(peer===me)return send(res,400,{error:'Ungalukke call panna mudiyaadhu'});
       const peerU=await getUser(peer);
       if(!peerU)return send(res,404,{error:'Soul account illa'});
-      if(peerU.verify_status==='pending')return send(res,403,{error:'Indha Soul innum admin approval pending-la irukaanga. Approve aanadhum call panna mudiyum',pendingApproval:true});
+      if(peerU.account_status==='suspended'||peerU.account_status==='deleted')return send(res,403,{error:'Unavailable',unavailable:true});if(Object.values(calls).some(c=>c.a===peer||c.b===peer))return send(res,403,{error:'Unavailable',unavailable:true});if(peerU.verify_status==='pending')return send(res,403,{error:'Indha Soul innum admin approval pending-la irukaanga. Approve aanadhum call panna mudiyum',pendingApproval:true});
       if(peerU.verify_status==='rejected')return send(res,403,{error:'Indha Soul account approve aagala'});
       if(!availAllows(peerU,kind))return send(res,403,{error:'She is unavailable for '+kind+' call right now',unavailable:true});
       if(isBusyUser(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
@@ -318,16 +330,16 @@ const server=http.createServer((req,res)=>{
     else{/* Random: opposite side mattum (Male<->Female/Transgender).
        Audio queue-la female wait panna male video kettalum match aagum (kind mismatch-la call nikkaadhu). */
       const all=await allUsers();const byId={};all.forEach(x=>byId[x.id]=x);
-      const opp=x=>x&&x.verify_status!=='pending'&&x.verify_status!=='rejected'&&((u.gender==='Male')!==(x.gender==='Male'));
+      const opp=x=>x&&x.verify_status!=='pending'&&x.verify_status!=='rejected'&&x.account_status!=='suspended'&&x.account_status!=='deleted'&&((u.gender==='Male')!==(x.gender==='Male'));['audio','video'].forEach(k=>{waiting[k]=waiting[k].filter(id=>Date.now()-(waitingAt[id]||0)<50000&&byId[id]&&!Object.values(calls).some(c=>c.a===id||c.b===id))});
       for(const k of [kind]){
         const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&['available','away'].includes(presenceOfUser(byId[id]))&&!Object.values(calls).some(c=>c.a===id||c.b===id));
         if(idx>=0){peer=waiting[k].splice(idx,1)[0];break}}
       if(!peer){/* queue-la illana, online available opposite Soul-ku direct ring */
-        const candList=all.filter(x=>x.id!==me&&opp(x)&&availAllows(x,kind)&&x.avail&&x.avail!=='off'&&
-          (x.avail.includes(kind)||x.avail==='audio/video')&&(['available','away'].includes(presenceOfUser(x))||canRingOutside(x))&&!Object.values(calls).some(c=>c.a===x.id||c.b===x.id));
+        const candList=all.filter(x=>x.id!==me&&opp(x)&&availAllows(x,kind)&&!isBusyUser(x)&&
+          (x.gender==='Male'?['available','away'].includes(presenceOfUser(x)):(x.avail&&(x.avail.includes(kind)||x.avail==='audio/video')&&(['available','away'].includes(presenceOfUser(x))||canRingOutside(x))))&&!Object.values(calls).some(c=>c.a===x.id||c.b===x.id));
         const cand=candList[Math.floor(Math.random()*candList.length)];
         if(cand)peer=cand.id}}
-    if(peer){const callId=Date.now()+'';
+    if(peer){delete waitingAt[peer];delete waitingAt[me];const callId=Date.now()+'';
       calls[callId]={a:me,b:peer,kind,started:Date.now(),charged:0,answered:false};
       pendingCalls[peer]={type:'call_matched',callId,peer:me,kind,initiator:false,from_name:u.name,at:Date.now()};
       const delivered=push(peer,pendingCalls[peer]);
@@ -335,17 +347,17 @@ const server=http.createServer((req,res)=>{
       {
         fcm=await sendFcmCall(peerU,{type:'incoming_call',callId,peer:me,kind,from_name:u.name,at:pendingCalls[peer].at})}
       return send(res,200,{matched:true,callId,peer,kind,initiator:true,ringing:true,delivered,fcm})}
-    if(!waiting[kind].includes(me))waiting[kind].push(me);
+    if(!waiting[kind].includes(me))waiting[kind].push(me);waitingAt[me]=Date.now();
     return send(res,200,{matched:false,waiting:true})}
-  if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<60000?p:null})}
+  if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<30000?p:null})}
   if(url==='/call/cancel'&&me){waiting.audio=waiting.audio.filter(id=>id!==me);
-    waiting.video=waiting.video.filter(id=>id!==me);return send(res,200,{ok:true})}
-  if(url==='/call/signal'&&me){if(d.kind==='accept')delete pendingCalls[me];push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
+    waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];return send(res,200,{ok:true})}
+  if(url==='/call/signal'&&me){if(d.kind==='accept'){delete pendingCalls[me];const _c=Object.values(calls).find(c=>(c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to));if(_c&&!_c.answered){_c.answered=true;_c.answeredAt=Date.now()}}push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
     return send(res,200,{ok:true})}
   if(url==='/call/charge'&&me){
-    const c=calls[d.callId];if(!c)return send(res,404,{error:'call not found'});
-    c.answered=true;
-    const mins=Math.max(1,Math.ceil((Date.now()-c.started)/60000));
+    const c=calls[d.callId];if(!c)return send(res,404,{error:'call not found'});if(c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
+    if(!c.answered){c.answered=true;c.answeredAt=c.answeredAt||Date.now()}
+    const mins=Math.max(1,Math.ceil((Date.now()-(c.answeredAt||c.started))/60000));
     const perMin=c.kind==='video'?50:10,total=mins*perMin;
     const due=total-c.charged;if(due<=0)return send(res,200,{ok:true,charged:0});
     const ua=await getUser(c.a),ub=await getUser(c.b);
@@ -355,8 +367,8 @@ const server=http.createServer((req,res)=>{
     if(payer&&payer.gender==='Male'&&c.kind==='video'&&Number(payer.free_video_mins||0)>0){
       const freeMins=Math.min(Number(payer.free_video_mins),Math.ceil(due/perMin));
       payDue=Math.max(0,due-freeMins*perMin);payer.free_video_mins=Number(payer.free_video_mins)-freeMins}
-    if(payer&&payer.gender==='Male'){payer.coins=Math.max(Number(payer.coins)-payDue,0);await saveUser(payer)}
-    if(creator){creator.earn=Number(creator.earn||0)+due*0.05;await saveUser(creator)}
+    let coveredHearts=due-payDue;if(payer&&payer.gender==='Male'){const _pay=Math.min(payDue,Math.max(0,Number(payer.coins||0)));coveredHearts+=_pay;payer.coins=Math.max(Number(payer.coins)-_pay,0);await saveUser(payer)}else coveredHearts=due;
+    if(creator){creator.earn=Number(creator.earn||0)+coveredHearts*0.05;await saveUser(creator)}
     const t={id:Date.now()+'',user_id:payer?payer.id:c.a,kind:'call',coins:-due,rupees:due*0.5,note:c.kind+' '+mins+'min',at:Date.now()};
     if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);
     else db.txns.push(t);
@@ -365,12 +377,18 @@ const server=http.createServer((req,res)=>{
       if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at]);
       else db.txns.push(et);
     }
-    c.charged=total;
+    c.charged=total;c.covered=(c.covered||0)+coveredHearts;
     const u=await getUser(me);return send(res,200,{ok:true,charged:due,coins:u.coins,earn:Number(u.earn||0),mins})}
   if(url==='/call/end'&&me){const c=calls[d.callId];
+    if(c&&c.answered){try{const _mins=Math.max(1,Math.ceil((Date.now()-(c.answeredAt||c.started))/60000)),_per=c.kind==='video'?50:10,_total=_mins*_per,_due=_total-(c.charged||0);
+      if(_due>0){const _ua=await getUser(c.a),_ub=await getUser(c.b);const _payer=_ua&&_ua.gender==='Male'?_ua:(_ub&&_ub.gender==='Male'?_ub:_ua);const _creator=_payer===_ua?_ub:_ua;let _payDue=_due,_covered=0;
+       if(_payer&&_payer.gender==='Male'&&c.kind==='video'&&Number(_payer.free_video_mins||0)>0){const _fm=Math.min(Number(_payer.free_video_mins),Math.ceil(_due/_per));_payDue=Math.max(0,_due-_fm*_per);_covered+=_due-_payDue;_payer.free_video_mins=Number(_payer.free_video_mins)-_fm}
+       if(_payer&&_payer.gender==='Male'){const _pay=Math.min(_payDue,Math.max(0,Number(_payer.coins||0)));_covered+=_pay;_payer.coins=Math.max(Number(_payer.coins)-_pay,0);await saveUser(_payer)}else _covered=_due;
+       if(_creator&&_covered>0){_creator.earn=Number(_creator.earn||0)+_covered*0.05;await saveUser(_creator)}
+       c.charged=_total;c.covered=(c.covered||0)+_covered}}catch(e){}}
     if(c){const log={id:Date.now()+'',a:c.a,b:c.b,kind:c.kind,
         status:c.answered?'completed':'missed',at:Date.now(),
-        hearts_deducted:c.answered?(c.charged||0):0,earn_amount:c.answered?Number(((c.charged||0)*0.05).toFixed(2)):0};
+        hearts_deducted:c.answered?(c.charged||0):0,earn_amount:c.answered?Number(((c.covered||c.charged||0)*0.05).toFixed(2)):0};
       if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);
       else db.calllogs.push(log);
       if(!c.answered){const caller=await getUser(c.a);await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
@@ -398,7 +416,7 @@ const server=http.createServer((req,res)=>{
     const blocked=pg?(await q('SELECT 1 FROM soul_blocks WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])).length
       :db.blocks.find(b=>(b.a===me&&b.b===d.to)||(b.a===d.to&&b.b===me));
     if(blocked)return send(res,403,{error:'Blocked'});
-    const plain=String(d.text||'');
+    const plain=String(d.text||'');if(!plain.trim()||plain.length>2000)return send(res,400,{error:'Message is empty or too long'});if(!/^__(TYPING|REACT|GIFT|STICKER)__/.test(plain)&&(/[^@\s]+@[^@\s]+\.[^@\s]+/.test(plain)||/(instagram\.com|facebook\.com|wa\.me|t\.me|telegram\.me|snapchat\.com|twitter\.com|x\.com|youtube\.com|youtu\.be|threads\.net|linkedin\.com)/i.test(plain)||/(^|\s)@[A-Za-z0-9._]{3,30}\b/.test(plain)))return send(res,403,{error:'Contact details share panna mudiyaadhu. Safety-kaaga Souls chat-laye pesunga.'});
     if(!/^__(IMG|VOICE|STICKER|REACT)__/.test(plain)){
       const seq=plain.match(/(?:\+?\d[\s().-]?){10,15}/g)||[];
       if(seq.some(x=>{const n=x.replace(/\D/g,'');return n.length>=10&&n.length<=15}))
@@ -444,14 +462,30 @@ const server=http.createServer((req,res)=>{
         if(pg)await q('UPDATE soul_messages SET delivered_at=$1 WHERE id=$2',[m.delivered_at,m.id]);
         push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}}catch(e){}}
     return send(res,200,coinsAfter===null?{message:m}:{message:m,coins:coinsAfter})}
-  if(url==='/gift'&&me){const coins=d.coins||10;const u=await getUser(me);
-    if(u.gender==='Male'&&u.coins<coins)return send(res,402,{error:'Coins pathaadhu'});
-    if(u.gender==='Male'){u.coins=Number(u.coins)-coins;await saveUser(u)}
-    const to=await getUser(d.to);if(to){to.earn=Number(to.earn||0)+coins*0.05;await saveUser(to)}
-    push(d.to,{type:'gift',from:me,coins});return send(res,200,{ok:true})}
+  if(url==='/gift'&&me){const PRICES={pizza:150,burger:120,fries:50,hotdog:60,sandwich:70,taco:80,burrito:90,sushi:300,ramen:180,pasta:160,salad:60,soup:50,steak:1000,chicken:200,shrimp:250,dumpling:100,curry:120,biryani:150,dosa:50,pancakes:70,waffle:80,donut:40,cupcake:50,cake:500,cookie:30,chocolate:40,candy:20,lollipop:20,icecream:50,sundae:80,pudding:60,pie:100,croissant:60,pretzel:40,popcorn:50,cheese:70,egg:40,bacon:90,avocado:80,strawberry:60,mango:70,banana:30,apple:40,grapes:50,watermelon:60,pineapple:70,coffee:40,bubbletea:80,juice:40,milkshake:70};const u=await getUser(me);if(!u||u.gender!=='Male')return send(res,403,{error:'Gifts are sent from the male side'});
+    const foodId=String(d.food||'').split(',')[0].trim().toLowerCase();
+    if(d.to==='__cravings_gift_box__'){const items=String(d.food||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+      if(!items.length||items.length>20||items.some(x=>!PRICES[x]))return send(res,400,{error:'Invalid Gift Box foods'});
+      const total=items.reduce((a,x)=>a+PRICES[x],0);
+      if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[total,me]);if(!rows.length)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(rows[0].coins)}
+      else{if(Number(u.coins||0)<total)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(u.coins)-total}
+      const t={id:Date.now()+'gb',user_id:me,kind:'gift_box',coins:-total,rupees:total*0.5,note:items.join(','),at:Date.now()};
+      if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
+      return send(res,200,{ok:true,coins:u.coins})}
+    if(!PRICES[foodId])return send(res,400,{error:'Invalid gift'});
+    const price=PRICES[foodId],stock=!!d.stock,to=await getUser(d.to);
+    if(!to||String(d.to)===String(me)||to.gender==='Male')return send(res,404,{error:'Soul account illa'});
+    if(!stock){if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(rows[0].coins)}
+      else{if(Number(u.coins||0)<price)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(u.coins)-price}}
+    const earnAmt=Number((price/6).toFixed(2));to.earn=Number(to.earn||0)+earnAmt;await saveUser(to);
+    const t={id:Date.now()+'g'+Math.random().toString(36).slice(2,6),user_id:me,kind:'gift',coins:stock?0:-price,rupees:price*0.5,note:foodId,at:Date.now()};
+    const et={id:t.id+'e',user_id:to.id,kind:'gift_earning',coins:0,rupees:earnAmt,note:foodId,at:Date.now()};
+    if(pg){await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at])}
+    else{db.txns.push(t,et)}
+    push(d.to,{type:'gift',from:me,coins:price,food:foodId});return send(res,200,{ok:true,coins:u.coins,earn:earnAmt})}
   if(url==='/block'&&me){
-    if(pg)await q('INSERT INTO soul_blocks VALUES($1,$2) ON CONFLICT DO NOTHING',[me,d.to]);
-    else db.blocks.push({a:me,b:d.to});
+    if(pg){await q('INSERT INTO soul_blocks VALUES($1,$2) ON CONFLICT DO NOTHING',[me,d.to]);await q('DELETE FROM soul_friends WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])}
+    else{if(!db.blocks.some(b=>b.a===me&&b.b===d.to))db.blocks.push({a:me,b:d.to});db.friends=db.friends.filter(f=>!((f.a===me&&f.b===d.to)||(f.a===d.to&&f.b===me)))}
     return send(res,200,{ok:true})}
   if(url==='/report'&&me){
     const about=String(d.about||'');if(!about||about===me)return send(res,400,{error:'Invalid report'});
@@ -468,7 +502,7 @@ const server=http.createServer((req,res)=>{
       target.account_status='suspended';target.avail='off';await saveUser(target);suspended=true;
       await notify(target.id,'Your Souls account has been suspended after multiple reports. Please contact Help & Support.')}
     return send(res,200,{ok:true,already,report_count:count,suspended:suspended||target.account_status==='suspended'})}
-  if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true)})}
+  if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/admin/fcm-config'){
     if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});
@@ -518,9 +552,9 @@ const server=http.createServer((req,res)=>{
 <h1>Soul Admin Dashboard</h1><input id=k type=password placeholder="Admin key" style="padding:12px;border-radius:10px">
 <button onclick=load() style="padding:12px 20px;border-radius:10px;background:#ec4899;color:#fff;border:0">Open</button>
 <div id=out style="margin-top:20px"></div><script>
-function load(){fetch('/admin/data',{headers:{'x-admin-key':k.value}}).then(r=>r.json()).then(d=>{
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}function load(){fetch('/admin/data',{headers:{'x-admin-key':k.value}}).then(r=>r.json()).then(d=>{
 if(d.error){out.innerHTML='Wrong key';return}
-out.innerHTML='<h2>🔔 Report Review ('+((d.reports||[]).length)+')</h2>'+((d.reports||[]).length?(d.reports.map(r=>{var u=d.users.find(x=>x.id===r.about)||{};return '<div style="background:#3b1030;border:1px solid #ec4899;padding:12px;border-radius:12px;margin:8px 0"><b>'+r.name+'</b> — '+r.count+' unique reports — Account: <b>'+(u.account_status||'active')+'</b><br>'+r.reasons.map(x=>'• '+x.from+': '+x.reason).join('<br>')+'<br><button onclick="account(\''+r.about+'\',\'delete\')" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin:8px 8px 0 0">Delete Account</button><button onclick="account(\''+r.about+'\',\'restore\')" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin-top:8px">Restore</button></div>'}).join('')):'<p>No reports</p>')
+out.innerHTML='<h2>🔔 Report Review ('+((d.reports||[]).length)+')</h2>'+((d.reports||[]).length?(d.reports.map(r=>{var u=d.users.find(x=>x.id===r.about)||{};return '<div style="background:#3b1030;border:1px solid #ec4899;padding:12px;border-radius:12px;margin:8px 0"><b>'+r.name+'</b> — '+r.count+' unique reports — Account: <b>'+(u.account_status||'active')+'</b><br>'+r.reasons.map(x=>'• '+esc(x.from)+': '+esc(x.reason)).join('<br>')+'<br><button onclick="account(\''+r.about+'\',\'delete\')" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin:8px 8px 0 0">Delete Account</button><button onclick="account(\''+r.about+'\',\'restore\')" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin-top:8px">Restore</button></div>'}).join('')):'<p>No reports</p>')
 +'<h2>Users '+d.counts.users+' (Male '+d.counts.male+' Female '+d.counts.female+') | Revenue Rs.'+d.counts.revenue+' | Pending Approval '+(d.pending||0)+'</h2>'
 +d.users.map(u=>'<div style="background:#241040;padding:12px;border-radius:12px;margin:8px 0"><b>'+u.name+'</b> — '+u.gender+' — '+u.phone+' — '+(u.lang||'')+'<br>Avatar: '+(u.avatar||'-')+' | Status: <b>'+u.verify_status+'</b>'+(u.voice_score!=null?' | AI Voice: '+u.voice_score+'% pitch '+u.voice_pitch+'Hz':'')+' — coins '+u.coins+' — earn Rs.'+u.earn
 +'<br>Account: <b>'+(u.account_status||'active')+'</b>'+(u.age?' | Age '+u.age:'')+'<br><button onclick="account(\''+u.id+'\',\'delete\')" style="background:#dc2626;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin:8px 8px 0 0">Delete</button><button onclick="account(\''+u.id+'\',\'restore\')" style="background:#16a34a;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin-top:8px">Restore</button>'
@@ -533,8 +567,7 @@ function verify(id,action){fetch('/admin/verify',{method:'POST',headers:{'Conten
  });
 });
 try{const {WebSocketServer}=require('ws');const wss=new WebSocketServer({server});
- wss.on('connection',(ws,req)=>{try{const d=JSON.parse(Buffer.from(
-   decodeURIComponent(req.url.split('token=')[1]||''),'base64').toString());
+ wss.on('connection',(ws,req)=>{try{const _t=decodeURIComponent(req.url.split('token=')[1]||''),_parts=_t.split('.');if(_parts.length!==2)throw new Error('bad token');const _sig=crypto.createHmac('sha256',AUTH_SECRET).update(_parts[0]).digest('base64url');if(_sig.length!==_parts[1].length||!crypto.timingSafeEqual(Buffer.from(_sig),Buffer.from(_parts[1])))throw new Error('bad token');const d=JSON.parse(Buffer.from(_parts[0],'base64url').toString());if(!(d.exp>Date.now()))throw new Error('expired');d.id=String(d.id);
    if(!clients[d.id])clients[d.id]=new Set();clients[d.id].add(ws);ws._uid=d.id;ws._alive=true;broadcastPresence(d.id);
    const pc=pendingCalls[d.id];if(pc&&Date.now()-pc.at<60000){try{ws.send(JSON.stringify(pc))}catch(e){}}}catch(e){}
   ws.on('pong',()=>ws._alive=true);ws.on('message',()=>ws._alive=true);

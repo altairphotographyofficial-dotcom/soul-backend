@@ -79,14 +79,15 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS manual_status TEXT DEFAULT 'auto';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_privacy TEXT DEFAULT 'everyone';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS google_sub TEXT;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`);
  await q("UPDATE soul_users SET verify_status='approved' WHERE verify_status='pending'")}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30 WHERE id=$31',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id])}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32 WHERE id=$31',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||''])}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
@@ -100,12 +101,17 @@ async function authUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY 
 async function notify(userId,text){const n={id:Date.now()+Math.random()+'',user_id:userId,text,at:Date.now()};
  if(pg)await q('INSERT INTO soul_notifs VALUES($1,$2,$3,$4)',[n.id,userId,text,n.at]);else db.notifs.push(n);
  push(userId,{type:'notif',text})}
+function maskEmail(v){const e=String(v||'').trim().toLowerCase(),a=e.indexOf('@');if(a<1)return'';return e[0]+'***'+e.slice(a)}
 async function sendEmail(to,subject,text){
- if(!process.env.RESEND_API_KEY)return false;
+ if(!process.env.RESEND_API_KEY)return{ok:false,error:'email_not_configured'};
  try{const r=await fetch('https://api.resend.com/emails',{method:'POST',
   headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},
-  body:JSON.stringify({from:process.env.RESEND_FROM||'Soul <onboarding@resend.dev>',to:[to],subject,text})});
-  return r.ok}catch(e){return false}}
+  body:JSON.stringify({from:process.env.RESEND_FROM||'Souls <onboarding@resend.dev>',to:[to],subject,text})});
+  if(r.ok)return{ok:true};
+  const detail=await r.text().catch(()=> '');
+  console.log('resend email failed',r.status,detail.slice(0,300));
+  return{ok:false,error:/domain|verify|testing emails|own email/i.test(detail)?'email_domain_not_verified':'email_send_failed',status:r.status}
+ }catch(e){console.log('resend email error',e.message);return{ok:false,error:'email_send_failed'}}}
 /* ---- FCM HTTP v1: env JSON illa admin endpoint vazhiya DB config (secret code-la illa) ---- */
 let _fcmAccess={token:'',exp:0},_fcmSa=null;
 function parseSa(v){try{const sa=typeof v==='string'?JSON.parse(v):v;
@@ -155,6 +161,32 @@ function availAllows(u,kind){const a=String((u&&u.avail)||'');
  if(a==='off')return false;
  if(!a)return true;
  return a==='audio/video'||a.includes(kind)}
+
+/* ---- Google Sign-In: ID token Google kitta verify; web client ID env/DB config ---- */
+let _googleClientId='';
+async function googleWebClientId(){
+ const env=String(process.env.GOOGLE_WEB_CLIENT_ID||process.env.GOOGLE_CLIENT_IDS||'').split(',')[0].trim();
+ if(env)return env;
+ if(_googleClientId)return _googleClientId;
+ if(pg){try{await q('CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)');
+  const r=await q("SELECT value FROM soul_config WHERE key='google_web_client_id'");
+  if(r[0])_googleClientId=String(r[0].value||'').trim()}catch(e){console.log('google config load failed')}}
+ return _googleClientId}
+async function verifyGoogleIdToken(idToken){
+ const clientId=await googleWebClientId();
+ if(!clientId)return{error:'Google login setup is not finished yet.',code:'google_not_configured',status:503};
+ if(!idToken||String(idToken).length>5000)return{error:'Google login could not complete. Please try again.',status:400};
+ let info;
+ try{const r=await fetch('https://oauth2.googleapis.com/tokeninfo?id_token='+encodeURIComponent(String(idToken)));
+  info=await r.json().catch(()=>null);
+  if(!r.ok||!info)return{error:'Google login could not be verified. Please try again.',status:401};
+ }catch(e){return{error:'Could not verify Google login. Please check your internet and try again.',status:502}}
+ const allowed=String(process.env.GOOGLE_CLIENT_IDS||clientId).split(',').map(x=>x.trim()).filter(Boolean);
+ if(!allowed.includes(String(info.aud||'')))return{error:'Google login could not be verified. Please try again.',status:401};
+ if(!['accounts.google.com','https://accounts.google.com'].includes(String(info.iss||'')))return{error:'Google login could not be verified. Please try again.',status:401};
+ if(Number(info.exp||0)*1000<=Date.now())return{error:'Google login expired. Please try again.',status:401};
+ if(String(info.email_verified)!=='true'||!info.email||!info.sub)return{error:'Google email is not verified.',status:401};
+ return{sub:String(info.sub),email:String(info.email).trim().toLowerCase(),name:String(info.name||'Soul').trim().slice(0,60)||'Soul',picture:String(info.picture||'')}}
 const server=http.createServer((req,res)=>{
  let body='';req.on('data',c=>{body+=c;if(body.length>1048576)req.destroy()});req.on('end',async()=>{
   if(req.method==='OPTIONS')return send(res,200,{});
@@ -165,7 +197,46 @@ const server=http.createServer((req,res)=>{
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
-    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa())})}
+    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa()),google:!!(await googleWebClientId()),email:!!process.env.RESEND_API_KEY,email_from_domain:String(process.env.RESEND_FROM||'onboarding@resend.dev').split('@').pop().replace(/>$/,'')})}
+  if(url==='/google-config'){
+    const cid=await googleWebClientId();
+    return send(res,200,{configured:!!cid,web_client_id:cid})}
+  if(url==='/google-login'){
+    if(req.method!=='POST')return send(res,405,{error:'POST only'});
+    const g=await verifyGoogleIdToken(d.id_token);
+    if(g.error)return send(res,g.status||401,{error:g.error,code:g.code||'google_verify_failed'});
+    const users=await authUsers();
+    let u=users.find(x=>x.google_sub&&String(x.google_sub)===g.sub)
+      ||users.find(x=>String(x.email||'').trim().toLowerCase()===g.email);
+    if(u){
+      if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
+      if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
+      if(!u.google_sub){u.google_sub=g.sub;await saveUser(u)}
+      return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
+    const prof=d.profile||null;
+    if(!prof)return send(res,200,{needs_profile:true,google:{name:g.name,email:g.email}});
+    prof.name=String(prof.name||g.name||'').trim().slice(0,60);
+    prof.phone=normPhone(prof.phone);
+    if(prof.name.length<3)return send(res,400,{error:'Enter your name'});
+    if(prof.phone.length!==10)return send(res,400,{error:'Enter a 10-digit mobile number'});
+    if(!['Male','Female'].includes(prof.gender))return send(res,400,{error:'Select gender'});
+    prof.age=parseInt(prof.age,10);
+    if(!prof.age||prof.age<18)return send(res,400,{error:'You must be 18 or older'});
+    if(prof.age>100)return send(res,400,{error:'Enter a valid age'});
+    if(users.find(x=>normPhone(x.phone)===prof.phone))
+      return send(res,409,{error:'This mobile number is already registered. Please log in.',existing:true,existing_field:'phone'});
+    const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
+    u={id:Date.now()+'',name:prof.name,phone:prof.phone,email:g.email,google_sub:g.sub,
+     pass:hashNew(crypto.randomBytes(24).toString('hex')),gender:prof.gender,lang:String(prof.lang||'Tamil').slice(0,40),bio:'',photo:_avOk(prof.photo)?prof.photo:(_avOk(prof.avatar)?prof.avatar:''),interests:'',age:prof.age,
+     dob:prof.dob||((new Date().getFullYear()-prof.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,
+     avatar:_avOk(prof.avatar)?prof.avatar:'',verify_status:'approved',voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};
+    u.invite_code=makeInviteCode(u);
+    if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,google_sub) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)',
+      [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age,u.google_sub]);
+    else db.users.push(u);
+    for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
+      await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
+    return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
   if(url==='/register'){
     const users=await authUsers();
     d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone);d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(d.phone.length!==10)return send(res,400,{error:'Enter a 10-digit mobile number'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female','Transgender'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
@@ -196,30 +267,41 @@ const server=http.createServer((req,res)=>{
       await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/login'){const users=await authUsers();
-    const lid=String(d.phone||'').trim().toLowerCase();if(!lid||!d.password)return send(res,400,{error:'Enter mobile/email and password'});const _lp=normPhone(lid),u=users.find(x=>(_lp&&normPhone(x.phone)===_lp)||String(x.email||'').trim().toLowerCase()===lid);
-    if(!u)return send(res,404,{error:'Account illa. Sign Up pannunga.',notfound:true});
-    if(!verifyPass(d.password||'',u.pass))return send(res,401,{error:'Wrong password. Forgot Password try pannunga.'});if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
+    const lid=String(d.phone||d.email||d.id||'').trim().toLowerCase();if(!lid||!d.password)return send(res,400,{error:'Enter mobile/email and password'});const _lp=normPhone(lid);
+    const _matches=users.filter(x=>(_lp&&normPhone(x.phone)===_lp)||String(x.email||'').trim().toLowerCase()===lid);
+    if(!_matches.length)return send(res,404,{error:'Account not found. Please sign up.',notfound:true});
+    const u=_matches.find(x=>verifyPass(d.password||'',x.pass));
+    if(!u)return send(res,401,{error:'Wrong password. Please try again or use Forgot Password.',existing:true});
+    if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
     if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
     const users=await authUsers();
-    const _fid=String(d.email||'').trim().toLowerCase();const _fp=normPhone(_fid),u=users.find(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
-    if(!u||!u.email)return send(res,404,{error:'Indha email-la account illa'});
-    const code=(''+Math.floor(100000+Math.random()*900000));
+    const _fid=String(d.email||d.phone||d.id||'').trim().toLowerCase();const _fp=normPhone(_fid);
+    const _matches=users.filter(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
+    const u=_matches.find(x=>x.email&&x.account_status!=='deleted')||_matches[0];
+    if(!u||!u.email)return send(res,404,{error:'No account found for this mobile number or email.'});
+    if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
+    const code=String(crypto.randomInt(100000,1000000));
     u.reset_code=code;u.reset_at=Date.now();await saveUser(u);
-    const emailed=await sendEmail(u.email,'Soul password reset code',
-      'Vanakkam '+u.name+',\n\nUngal Soul password reset code: '+code+'\n\nApp-la Forgot Password-la indha code podunga.\n\n- Soul Team');
-    return send(res,200,{ok:true,emailed,
-      message:emailed?'Code email-ku anuppiyachu 📧':'Code create aayachu, aana email pogala. Email domain verify pannanum.'})}
+    const sent=await sendEmail(u.email,'Souls password reset code',
+      'Hello '+u.name+',\n\nYour Souls password reset code is: '+code+'\n\nEnter this code in Forgot Password. It expires in 30 minutes.\n\n- Souls Team');
+    const emailed=!!(sent&&sent.ok);
+    return send(res,emailed?200:503,{ok:emailed,emailed,email_masked:maskEmail(u.email),expires_minutes:30,
+      error:emailed?undefined:'Code could not be sent to your email. Please try again later or use Continue with Google.',
+      code:emailed?undefined:(sent&&sent.error)||'email_send_failed',
+      message:emailed?'Code sent to '+maskEmail(u.email)+'. Check Inbox and Spam.':'Code could not be sent to your email. Please try again later or use Continue with Google.'})}
   if(url==='/reset'){
     const users=await authUsers();
-    const _fid=String(d.email||'').trim().toLowerCase();const _fp=normPhone(_fid),u=users.find(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
-    if(!u||!u.reset_code||u.reset_code!==d.code||Date.now()-Number(u.reset_at)>30*60000)
-      return send(res,400,{error:'Code wrong illa expired'});
-    if(!d.password||d.password.length<6)return send(res,400,{error:'Password minimum 6 characters'});
-    u.pass=hashNew(d.password);u.reset_code='';await saveUser(u);
-    return send(res,200,{ok:true,message:'Password changed ✅ Login pannunga'})}
+    const _fid=String(d.email||d.phone||d.id||'').trim().toLowerCase();const _fp=normPhone(_fid);
+    const _matches=users.filter(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
+    const _code=String(d.code||'').trim();
+    const u=_matches.find(x=>x.reset_code&&String(x.reset_code)===_code&&Date.now()-Number(x.reset_at)<=30*60000);
+    if(!u)return send(res,400,{error:'Code is wrong or expired. Tap Send Code and try again.'});
+    if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password must be at least 6 characters.'});
+    u.pass=hashNew(d.password);u.reset_code='';u.reset_at=0;await saveUser(u);
+    return send(res,200,{ok:true,message:'Password changed. Please log in.'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls'].includes(d.state)?d.state:'inapp';const at=Date.now();
@@ -509,6 +591,16 @@ const server=http.createServer((req,res)=>{
       await notify(target.id,'Your Souls account has been suspended after multiple reports. Please contact Help & Support.')}
     return send(res,200,{ok:true,already,report_count:count,suspended:suspended||target.account_status==='suspended'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true,null,true)})}
+  if(url==='/admin/google-config'){
+    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(req.method!=='POST')return send(res,405,{error:'POST only'});
+    if(!pg)return send(res,503,{error:'database illa'});
+    const cid=String(d.web_client_id||d.client_id||d.value||'').trim();
+    if(!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(cid))return send(res,400,{error:'invalid Google web client ID'});
+    await q('CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)');
+    await q("INSERT INTO soul_config(key,value,updated_at) VALUES('google_web_client_id',$1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",[cid,Date.now()]);
+    _googleClientId=cid;
+    return send(res,200,{ok:true,google:true})}
   if(url==='/admin/fcm-config'){
     if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});

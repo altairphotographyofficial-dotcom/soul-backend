@@ -16,7 +16,7 @@ function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of
 function presenceOfUser(u){if(!u)return'offline';
  if(u.gender!=='Male'&&(String(u.avail||'').toLowerCase()==='off'||Number(u.dnd_until||0)>Date.now()))return'offline';
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
- if(at&&Date.now()-at<=50000)return st==='background'?'inapp':'available';
+ if(at&&Date.now()-at<=50000)return st==='away'?'away':(st==='background'?'offline':'available');
  if(!at&&isOnline(u.id))return'available';
  return'offline'}
 async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;const pr=presenceOfUser(u);const m={type:'presence',id:String(id),online:pr!=='offline',avail:u.avail||'',presence:pr,last_seen:(presenceMem[id]?presenceMem[id].at:Number(u.last_seen||0)),dnd_until:Number(u.dnd_until||0)};for(const uid in clients)if(String(uid)!==String(id))push(uid,m)}catch(e){}}
@@ -163,7 +163,7 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,message:'Password changed ✅ Login pannunga'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u)})}
-  if(url==='/presence'&&me){const st=d.state==='background'?'background':'foreground';const at=Date.now();
+  if(url==='/presence'&&me){const st=d.state==='background'?'background':(d.state==='away'?'away':'active');const at=Date.now();
     presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;await saveUser(u)}
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);

@@ -36,13 +36,15 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS voice_score INT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS voice_pitch INT;
  ALTER TABLE soul_calllogs ADD COLUMN IF NOT EXISTS hearts_deducted INT DEFAULT 0;
- ALTER TABLE soul_calllogs ADD COLUMN IF NOT EXISTS earn_amount NUMERIC DEFAULT 0`)}
+ ALTER TABLE soul_calllogs ADD COLUMN IF NOT EXISTS earn_amount NUMERIC DEFAULT 0;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS fcm_token TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS dnd_until BIGINT DEFAULT 0`)}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18 WHERE id=$19',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.id])}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=$19,dnd_until=$20 WHERE id=$21',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.id])}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
 function pub(u){const on=isOnline(u.id);return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:on,presence:!on?'offline':(u.avail&&u.avail!=='off')?'available':'inapp',email:u.email||'',
  photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
@@ -57,6 +59,42 @@ async function sendEmail(to,subject,text){
   headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},
   body:JSON.stringify({from:process.env.RESEND_FROM||'Soul <onboarding@resend.dev>',to:[to],subject,text})});
   return r.ok}catch(e){return false}}
+/* ---- FCM HTTP v1 (FIREBASE_SERVICE_ACCOUNT env JSON, secret code-la illa) ---- */
+let _fcmAccess={token:'',exp:0};
+function b64url(x){return Buffer.from(x).toString('base64').replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_')}
+async function fcmAccessToken(sa){
+ if(_fcmAccess.token&&_fcmAccess.exp>Date.now()+60000)return _fcmAccess.token;
+ const now=Math.floor(Date.now()/1000);
+ const head=b64url(JSON.stringify({alg:'RS256',typ:'JWT'}));
+ const claim=b64url(JSON.stringify({iss:sa.client_email,scope:'https://www.googleapis.com/auth/firebase.messaging',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+3600}));
+ const sig=crypto.createSign('RSA-SHA256').update(head+'.'+claim).sign(sa.private_key);
+ const jwt=head+'.'+claim+'.'+b64url(sig);
+ const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',
+  headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion='+jwt});
+ const j=await r.json();if(!j.access_token)throw new Error('fcm oauth failed');
+ _fcmAccess={token:j.access_token,exp:Date.now()+(j.expires_in||3600)*1000};
+ return _fcmAccess.token}
+async function sendFcmCall(peerUser,data){
+ try{
+  if(!process.env.FIREBASE_SERVICE_ACCOUNT||!peerUser||!peerUser.fcm_token)return false;
+  if(Number(peerUser.dnd_until||0)>Date.now())return false; /* Do Not Disturb */
+  const sa=JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+  const at=await fcmAccessToken(sa);
+  const r=await fetch('https://fcm.googleapis.com/v1/projects/'+sa.project_id+'/messages:send',{
+   method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
+   body:JSON.stringify({message:{token:peerUser.fcm_token,
+     data:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,String(v)])),
+     android:{priority:'HIGH',ttl:'30s'}}})});
+  if(!r.ok){const t=await r.text();
+    if(/UNREGISTERED|INVALID_ARGUMENT/.test(t)){peerUser.fcm_token='';await saveUser(peerUser)}
+    console.log('fcm send failed',r.status);return false}
+  return true}catch(e){console.log('fcm error',e.message);return false}}
+function availAllows(u,kind){const a=String((u&&u.avail)||'');
+ if(Number((u&&u.dnd_until)||0)>Date.now())return false;
+ if(a==='off')return false;
+ if(!a)return true;
+ return a==='audio/video'||a.includes(kind)}
 const server=http.createServer((req,res)=>{
  let body='';req.on('data',c=>body+=c);req.on('end',async()=>{
   if(req.method==='OPTIONS')return send(res,200,{});
@@ -65,7 +103,7 @@ const server=http.createServer((req,res)=>{
   try{
   if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls after verification. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
-    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n)})}
+    return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!process.env.FIREBASE_SERVICE_ACCOUNT})}
   if(url==='/register'){
     const users=await allUsers();
     d.phone=normPhone(d.phone);d.email=(d.email||'').trim().toLowerCase();
@@ -109,8 +147,12 @@ const server=http.createServer((req,res)=>{
   if(url==='/profile'&&me){const u=await getUser(me);
     u.name=d.name||u.name;u.lang=d.lang||u.lang;
     u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
-    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;await saveUser(u);if(d.avail!==undefined)broadcastPresence(me);
+    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);await saveUser(u);if(d.avail!==undefined)broadcastPresence(me);
     return send(res,200,{ok:true,user:pub(u)})}
+  if(url==='/fcm-token'&&me){const t=String(d.token||'').trim();
+    if(t.length<20||t.length>4096)return send(res,400,{error:'invalid fcm token'});
+    const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
+    u.fcm_token=t;await saveUser(u);return send(res,200,{ok:true})}
   if(url==='/users'&&me){const meU=await getUser(me);let users=await allUsers();
     users=users.filter(u=>u.id!==me);
     // opposite gender first (home feed), then others
@@ -184,6 +226,7 @@ const server=http.createServer((req,res)=>{
       if(!peerU)return send(res,404,{error:'Soul account illa'});
       if(peerU.verify_status==='pending')return send(res,403,{error:'Indha Soul innum admin approval pending-la irukaanga. Approve aanadhum call panna mudiyum',pendingApproval:true});
       if(peerU.verify_status==='rejected')return send(res,403,{error:'Indha Soul account approve aagala'});
+      if(!availAllows(peerU,kind))return send(res,403,{error:'She is unavailable for '+kind+' call right now',unavailable:true});
       /* Peer WS ippo illanaalum call reject pannaadha: pendingCalls-la vechu
          avanga app open / WS reconnect / 4-sec poll-la ring pogum (60 sec). */
     } // direct friend call
@@ -192,17 +235,20 @@ const server=http.createServer((req,res)=>{
       const all=await allUsers();const byId={};all.forEach(x=>byId[x.id]=x);
       const opp=x=>x&&x.verify_status!=='pending'&&x.verify_status!=='rejected'&&((u.gender==='Male')!==(x.gender==='Male'));
       for(const k of [kind,kind==='video'?'audio':'video']){
-        const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&isOnline(id));
+        const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&isOnline(id));
         if(idx>=0){peer=waiting[k].splice(idx,1)[0];break}}
       if(!peer){/* queue-la illana, online available opposite Soul-ku direct ring */
-        const cand=all.find(x=>x.id!==me&&opp(x)&&x.avail&&x.avail!=='off'&&
+        const cand=all.find(x=>x.id!==me&&opp(x)&&availAllows(x,kind)&&x.avail&&x.avail!=='off'&&
           (x.avail.includes(kind)||x.avail==='audio/video')&&isOnline(x.id));
         if(cand)peer=cand.id}}
     if(peer){const callId=Date.now()+'';
       calls[callId]={a:me,b:peer,kind,started:Date.now(),charged:0,answered:false};
       pendingCalls[peer]={type:'call_matched',callId,peer:me,kind,initiator:false,from_name:u.name,at:Date.now()};
       const delivered=push(peer,pendingCalls[peer]);
-      return send(res,200,{matched:true,callId,peer,kind,initiator:true,ringing:true,delivered})}
+      let fcm=false;
+      if(!delivered){const peerU=await getUser(peer);
+        fcm=await sendFcmCall(peerU,{type:'incoming_call',callId,peer:me,kind,from_name:u.name,at:pendingCalls[peer].at})}
+      return send(res,200,{matched:true,callId,peer,kind,initiator:true,ringing:true,delivered,fcm})}
     if(!waiting[kind].includes(me))waiting[kind].push(me);
     return send(res,200,{matched:false,waiting:true})}
   if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<60000?p:null})}

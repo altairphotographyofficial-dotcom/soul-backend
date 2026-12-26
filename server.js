@@ -79,20 +79,23 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS manual_status TEXT DEFAULT 'auto';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_privacy TEXT DEFAULT 'everyone';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
- CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`)}
+ CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`);
+ await q("UPDATE soul_users SET verify_status='approved' WHERE verify_status='pending'")}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
  'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30 WHERE id=$31',
  [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id])}
-function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
+function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
 function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved'};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
+ :[...db.users].sort((a,b)=>b.at-a.at)}
+async function authUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC')
  :[...db.users].sort((a,b)=>b.at-a.at)}
 async function notify(userId,text){const n={id:Date.now()+Math.random()+'',user_id:userId,text,at:Date.now()};
  if(pg)await q('INSERT INTO soul_notifs VALUES($1,$2,$3,$4)',[n.id,userId,text,n.at]);else db.notifs.push(n);
@@ -160,17 +163,19 @@ const server=http.createServer((req,res)=>{
   try{
   const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token'];
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
-  if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls after verification. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
+  if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
     return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa())})}
   if(url==='/register'){
-    const users=await allUsers();
+    const users=await authUsers();
     d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone);d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(d.phone.length!==10)return send(res,400,{error:'Enter a 10-digit mobile number'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female','Transgender'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
-    if(users.find(x=>normPhone(x.phone)===d.phone||(d.email&&(x.email||'').toLowerCase()===d.email)))
-      return send(res,409,{error:'Already registered. Login pannunga.',existing:true});
+    const _phoneOwner=users.find(x=>normPhone(x.phone)===d.phone);
+    if(_phoneOwner)return send(res,409,{error:'This mobile number is already registered. Please log in.',existing:true,existing_field:'phone'});
+    const _emailOwner=users.find(x=>d.email&&String(x.email||'').trim().toLowerCase()===d.email);
+    if(_emailOwner)return send(res,409,{error:'This email is already registered. Use a different email or log in.',existing:true,existing_field:'email'});
     const u={id:Date.now()+'',name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
      pass:hashNew(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',bio:'',photo:d.photo||'',
-     interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:(d.gender&&d.gender!=='Male')?'pending':'approved',voice_score:d.voice_score==null?null:Number(d.voice_score),voice_pitch:d.voice_pitch==null?null:Number(d.voice_pitch),invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
+     interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:'approved',voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
     if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)',
       [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age]);
     else db.users.push(u);
@@ -190,16 +195,16 @@ const server=http.createServer((req,res)=>{
     for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
       await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
-  if(url==='/login'){const users=await allUsers();
-    const lid=String(d.phone||'').trim().toLowerCase();if(!lid||!d.password)return send(res,400,{error:'Enter mobile/email and password'});const u=users.find(x=>normPhone(x.phone)===normPhone(lid)||(x.email||'').toLowerCase()===lid);
+  if(url==='/login'){const users=await authUsers();
+    const lid=String(d.phone||'').trim().toLowerCase();if(!lid||!d.password)return send(res,400,{error:'Enter mobile/email and password'});const _lp=normPhone(lid),u=users.find(x=>(_lp&&normPhone(x.phone)===_lp)||String(x.email||'').trim().toLowerCase()===lid);
     if(!u)return send(res,404,{error:'Account illa. Sign Up pannunga.',notfound:true});
     if(!verifyPass(d.password||'',u.pass))return send(res,401,{error:'Wrong password. Forgot Password try pannunga.'});if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
     if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
-    const users=await allUsers();
-    const _fid=String(d.email||'').trim().toLowerCase();const u=users.find(x=>(x.email||'').toLowerCase()===_fid||normPhone(x.phone)===normPhone(_fid));
+    const users=await authUsers();
+    const _fid=String(d.email||'').trim().toLowerCase();const _fp=normPhone(_fid),u=users.find(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
     if(!u||!u.email)return send(res,404,{error:'Indha email-la account illa'});
     const code=(''+Math.floor(100000+Math.random()*900000));
     u.reset_code=code;u.reset_at=Date.now();await saveUser(u);
@@ -208,8 +213,8 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,emailed,
       message:emailed?'Code email-ku anuppiyachu 📧':'Code create aayachu, aana email pogala. Email domain verify pannanum.'})}
   if(url==='/reset'){
-    const users=await allUsers();
-    const _fid=String(d.email||'').trim().toLowerCase();const u=users.find(x=>(x.email||'').toLowerCase()===_fid||normPhone(x.phone)===normPhone(_fid));
+    const users=await authUsers();
+    const _fid=String(d.email||'').trim().toLowerCase();const _fp=normPhone(_fid),u=users.find(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
     if(!u||!u.reset_code||u.reset_code!==d.code||Date.now()-Number(u.reset_at)>30*60000)
       return send(res,400,{error:'Code wrong illa expired'});
     if(!d.password||d.password.length<6)return send(res,400,{error:'Password minimum 6 characters'});
@@ -321,8 +326,7 @@ const server=http.createServer((req,res)=>{
       if(peer===me)return send(res,400,{error:'Ungalukke call panna mudiyaadhu'});
       const peerU=await getUser(peer);
       if(!peerU)return send(res,404,{error:'Soul account illa'});
-      if(peerU.account_status==='suspended'||peerU.account_status==='deleted')return send(res,403,{error:'Unavailable',unavailable:true});if(Object.values(calls).some(c=>c.a===peer||c.b===peer))return send(res,403,{error:'Unavailable',unavailable:true});if(peerU.verify_status==='pending')return send(res,403,{error:'Indha Soul innum admin approval pending-la irukaanga. Approve aanadhum call panna mudiyum',pendingApproval:true});
-      if(peerU.verify_status==='rejected')return send(res,403,{error:'Indha Soul account approve aagala'});
+      if(peerU.account_status==='suspended'||peerU.account_status==='deleted')return send(res,403,{error:'Unavailable',unavailable:true});if(Object.values(calls).some(c=>c.a===peer||c.b===peer))return send(res,403,{error:'Unavailable',unavailable:true});
       if(!availAllows(peerU,kind))return send(res,403,{error:'She is unavailable for '+kind+' call right now',unavailable:true});
       if(isBusyUser(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
       if(presenceOfUser(peerU)==='offline'&&!canRingOutside(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
@@ -332,7 +336,7 @@ const server=http.createServer((req,res)=>{
     else{/* Random: opposite side mattum (Male<->Female/Transgender).
        Audio queue-la female wait panna male video kettalum match aagum (kind mismatch-la call nikkaadhu). */
       const all=await allUsers();const byId={};all.forEach(x=>byId[x.id]=x);
-      const opp=x=>x&&x.verify_status!=='pending'&&x.verify_status!=='rejected'&&x.account_status!=='suspended'&&x.account_status!=='deleted'&&((u.gender==='Male')!==(x.gender==='Male'));['audio','video'].forEach(k=>{waiting[k]=waiting[k].filter(id=>Date.now()-(waitingAt[id]||0)<50000&&byId[id]&&!Object.values(calls).some(c=>c.a===id||c.b===id))});
+      const opp=x=>x&&x.account_status!=='suspended'&&x.account_status!=='deleted'&&((u.gender==='Male')!==(x.gender==='Male'));['audio','video'].forEach(k=>{waiting[k]=waiting[k].filter(id=>Date.now()-(waitingAt[id]||0)<50000&&byId[id]&&!Object.values(calls).some(c=>c.a===id||c.b===id))});
       for(const k of [kind]){
         const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&['available','away'].includes(presenceOfUser(byId[id]))&&!Object.values(calls).some(c=>c.a===id||c.b===id));
         if(idx>=0){peer=waiting[k].splice(idx,1)[0];break}}

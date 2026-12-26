@@ -27,6 +27,7 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS photo TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS avail TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS interests TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS cravings TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS reset_code TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS reset_at BIGINT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS dob TEXT;
@@ -40,11 +41,11 @@ init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17 WHERE id=$18',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.id])}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18 WHERE id=$19',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.id])}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
 function pub(u){const on=isOnline(u.id);return{id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:on,presence:!on?'offline':(u.avail&&u.avail!=='off')?'available':'inapp',email:u.email||'',
- photo:u.photo||'',interests:u.interests||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
+ photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
  :[...db.users].sort((a,b)=>b.at-a.at)}
 async function notify(userId,text){const n={id:Date.now()+Math.random()+'',user_id:userId,text,at:Date.now()};
@@ -107,7 +108,7 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{user:pub(u)})}
   if(url==='/profile'&&me){const u=await getUser(me);
     u.name=d.name||u.name;u.lang=d.lang||u.lang;
-    u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;
+    u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
     if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;await saveUser(u);if(d.avail!==undefined)broadcastPresence(me);
     return send(res,200,{ok:true,user:pub(u)})}
   if(url==='/users'&&me){const meU=await getUser(me);let users=await allUsers();

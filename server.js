@@ -52,6 +52,8 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS dnd_until BIGINT DEFAULT 0;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_state TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS last_seen BIGINT DEFAULT 0;
+ ALTER TABLE soul_messages ADD COLUMN IF NOT EXISTS delivered_at BIGINT DEFAULT 0;
+ ALTER TABLE soul_messages ADD COLUMN IF NOT EXISTS seen_at BIGINT DEFAULT 0;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`)}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
@@ -109,7 +111,7 @@ async function sendFcmCall(peerUser,data,force){
    method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
    body:JSON.stringify({message:{token:peerUser.fcm_token,
      data:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,String(v)])),
-     android:{priority:'HIGH',ttl:'30s'}}})});
+     android:{priority:'HIGH',ttl:data.ttl||'30s'}}})});
   if(!r.ok){const t=await r.text();
     if(/UNREGISTERED|INVALID_ARGUMENT/.test(t)){peerUser.fcm_token='';await saveUser(peerUser)}
     console.log('fcm send failed',r.status);return false}
@@ -317,8 +319,17 @@ const server=http.createServer((req,res)=>{
       try{const otherU=await getUser(other);
         await sendFcmCall(otherU,{type:'call_cancelled',callId:d.callId,at:Date.now()},true)}catch(e){}}
     return send(res,200,{ok:true})}
+  if(url==='/messages/seen'&&me){const at=Date.now(),withId=String(d.with||'');
+    if(pg)await q('UPDATE soul_messages SET delivered_at=CASE WHEN COALESCE(delivered_at,0)=0 THEN $1 ELSE delivered_at END,seen_at=$1 WHERE from_id=$2 AND to_id=$3 AND COALESCE(seen_at,0)=0',[at,withId,me]);
+    else db.messages.forEach(m=>{if(m.from_id===withId&&m.to_id===me&&!m.seen_at){m.delivered_at=m.delivered_at||at;m.seen_at=at}});
+    push(withId,{type:'message_seen',by:me,at});return send(res,200,{ok:true,seen_at:at})}
   if(url==='/messages'&&me&&req.method==='GET'){
-    const withId=decodeURIComponent((req.url.split('with=')[1]||''));
+    const withId=decodeURIComponent(((req.url.split('with=')[1]||'').split('&')[0]||''));
+    const seen=/[?&]seen=1/.test(req.url),at=Date.now();
+    if(pg){await q('UPDATE soul_messages SET delivered_at=CASE WHEN COALESCE(delivered_at,0)=0 THEN $1 ELSE delivered_at END'+(seen?',seen_at=CASE WHEN COALESCE(seen_at,0)=0 THEN $1 ELSE seen_at END':'')+' WHERE from_id=$2 AND to_id=$3',[at,withId,me]);
+      if(seen)push(withId,{type:'message_seen',by:me,at});}
+    else{let changed=false;db.messages.forEach(m=>{if(m.from_id===withId&&m.to_id===me){if(!m.delivered_at){m.delivered_at=at;changed=true}if(seen&&!m.seen_at){m.seen_at=at;changed=true}}});
+      if(seen)push(withId,{type:'message_seen',by:me,at});}
     let list=pg?await q('SELECT * FROM soul_messages WHERE (from_id=$1 AND to_id=$2) OR (from_id=$2 AND to_id=$1) ORDER BY at',[me,withId])
       :db.messages.filter(m=>(m.from_id===me&&m.to_id===withId)||(m.from_id===withId&&m.to_id===me));
     return send(res,200,{messages:list})}
@@ -332,10 +343,22 @@ const server=http.createServer((req,res)=>{
       if(seq.some(x=>{const n=x.replace(/\D/g,'');return n.length>=10&&n.length<=15}))
         return send(res,403,{error:'Phone number share panna mudiyaadhu. Safety-kaaga Souls chat-laye pesunga.'});
     }
-    const m={id:Date.now()+'',from_id:me,to_id:d.to,text:d.text,at:Date.now()};
-    if(pg)await q('INSERT INTO soul_messages VALUES($1,$2,$3,$4,$5)',[m.id,m.from_id,m.to_id,m.text,m.at]);
+    const m={id:Date.now()+'',from_id:me,to_id:d.to,text:d.text,at:Date.now(),delivered_at:0,seen_at:0};
+    if(pg)await q('INSERT INTO soul_messages(id,from_id,to_id,text,at,delivered_at,seen_at) VALUES($1,$2,$3,$4,$5,0,0)',[m.id,m.from_id,m.to_id,m.text,m.at]);
     else db.messages.push(m);
-    push(d.to,{type:'message',message:m});return send(res,200,{message:m})}
+    if(push(d.to,{type:'message',message:m})){m.delivered_at=Date.now();
+      if(pg)await q('UPDATE soul_messages SET delivered_at=$1 WHERE id=$2',[m.delivered_at,m.id]);
+      push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}
+    else if(!/^__(TYPING|REACT)__/.test(plain)){
+      /* App closed/outside: FCM top notification */
+      try{const sender=await getUser(me),peerU=await getUser(d.to);
+       const prev=plain.indexOf('__GIFT__')===0?'Cravings gift':plain.indexOf('__STICKER__')===0?plain.slice(11):plain.indexOf('__IMG__')===0?'Photo message':plain.slice(0,80);
+       const fname=String((sender&&sender.name)||'Soul').trim().split(/\s+/)[0];
+       if(await sendFcmCall(peerU,{type:'new_message',peer:me,from_name:fname,text:prev,at:m.at,ttl:'3600s'})){
+        m.delivered_at=Date.now();
+        if(pg)await q('UPDATE soul_messages SET delivered_at=$1 WHERE id=$2',[m.delivered_at,m.id]);
+        push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}}catch(e){}}
+    return send(res,200,{message:m})}
   if(url==='/gift'&&me){const coins=d.coins||10;const u=await getUser(me);
     if(u.gender==='Male'&&u.coins<coins)return send(res,402,{error:'Coins pathaadhu'});
     if(u.gender==='Male'){u.coins=Number(u.coins)-coins;await saveUser(u)}

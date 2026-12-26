@@ -14,13 +14,14 @@ function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Acces
 function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(const ws of set)if(ws.readyState===1){try{ws.send(JSON.stringify(m));ok=true}catch(e){}}return ok}
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
 function isBusyUser(u){return !!u&&(Number(u.dnd_until||0)>Date.now()||u.manual_status==='busy')}
+function isLiveAvail(u){const a=String((u&&u.avail)||'').toLowerCase();return a==='audio'||a==='video'||a==='audio/video'}
 function presenceOfUser(u){if(!u)return'offline';
  if(isBusyUser(u))return'busy';
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
  const fresh=at&&Date.now()-at<=50000&&st&&st!=='background';
- if(!fresh)return (!at&&isOnline(u.id))?'available':'offline';
- if(u.manual_status==='away'||st==='away')return'away';
- return'available'}
+ if(!fresh)return'offline'; /* net off / app veliya / heartbeat stale = red */
+ if(st==='chat'||st==='souls'||st==='live'||isLiveAvail(u))return'available'; /* green */
+ return'away'} /* app open, Live illa = yellow */
 function presenceStateOf(u){if(!u)return'';const m=presenceMem[u.id];return m?m.state:(u.presence_state||'')}
 function needsFcm(u){if(!u||!u.fcm_token)return false;const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=presenceStateOf(u);return st==='background'||!at||Date.now()-at>50000||!isOnline(u.id)}
 function canRingOutside(u){return !!(u&&u.fcm_token&&!isBusyUser(u)&&u.account_status!=='suspended'&&u.account_status!=='deleted')}
@@ -38,7 +39,7 @@ async function presenceForViewer(u,viewerId){const pr=presenceOfUser(u);
 async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;
  for(const uid in clients){if(String(uid)===String(id))continue;
   const v=await presenceForViewer(u,uid);
-  push(uid,{type:'presence',id:String(id),online:v.presence==='available'||v.presence==='away',avail:u.avail||'',presence:v.presence,last_seen:v.last_seen,dnd_until:Number(u.dnd_until||0),manual_status:v.presence==='offline'&&u.presence_privacy==='nobody'?'auto':(u.manual_status||'auto')})}}catch(e){}}
+  push(uid,{type:'presence',id:String(id),online:v.presence==='available'||v.presence==='away',avail:u.avail||'',presence:v.presence,presence_state:v.presence==='offline'?'background':presenceStateOf(u),last_seen:v.last_seen,dnd_until:Number(u.dnd_until||0),manual_status:v.presence==='offline'&&u.presence_privacy==='nobody'?'auto':(u.manual_status||'auto')})}}catch(e){}}
 async function init(){if(!pg)return;
  await q(`CREATE TABLE IF NOT EXISTS soul_users(id TEXT PRIMARY KEY,name TEXT,phone TEXT UNIQUE,pass TEXT,gender TEXT,lang TEXT,bio TEXT,coins INT DEFAULT 0,earn NUMERIC DEFAULT 0,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_messages(id TEXT PRIMARY KEY,from_id TEXT,to_id TEXT,text TEXT,at BIGINT);
@@ -86,7 +87,7 @@ async function saveUser(u){if(pg)await q(
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
-function pub(u,showLastSeen,view){const pr=view?view.presence:presenceOfUser(u);return{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),age:ageOfUser(u),account_status:u.account_status||'active',id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',
+function pub(u,showLastSeen,view){const pr=view?view.presence:presenceOfUser(u);return{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),age:ageOfUser(u),account_status:u.account_status||'active',id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',
  photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
  :[...db.users].sort((a,b)=>b.at-a.at)}
@@ -210,7 +211,7 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,message:'Password changed ✅ Login pannunga'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u,true)})}
-  if(url==='/presence'&&me){const st=['background','away','chat','souls'].includes(d.state)?d.state:'active';const at=Date.now();
+  if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls'].includes(d.state)?d.state:'inapp';const at=Date.now();
     presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;
      if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
      if(['everyone','friends','nobody'].includes(d.presence_privacy))u.presence_privacy=d.presence_privacy;

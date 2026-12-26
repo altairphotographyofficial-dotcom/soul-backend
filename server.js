@@ -135,7 +135,9 @@ async function sendFcmCall(peerUser,data,force){
    method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
    body:JSON.stringify({message:{token:peerUser.fcm_token,
      data:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,String(v)])),
-     android:{priority:'HIGH',ttl:data.ttl||'30s',direct_boot_ok:true}}})});
+     ...(data.type==='new_message'?{notification:{title:String(data.from_name||'Souls'),body:String(data.text||'New message')}}:{}),
+     android:{priority:'HIGH',ttl:data.ttl||'30s',direct_boot_ok:true,
+       ...(data.type==='new_message'?{notification:{channel_id:'souls_messages_v3',sound:'default',default_vibrate_timings:true,visibility:'PUBLIC'}}:{})}}})});
   if(!r.ok){const t=await r.text();
     if(/UNREGISTERED|INVALID_ARGUMENT/.test(t)){peerUser.fcm_token='';if(pg)await q('UPDATE soul_users SET fcm_token=$1 WHERE id=$2',['',peerUser.id]);else await saveUser(peerUser)}
     console.log('fcm send failed',r.status);return false}
@@ -328,7 +330,7 @@ const server=http.createServer((req,res)=>{
       pendingCalls[peer]={type:'call_matched',callId,peer:me,kind,initiator:false,from_name:u.name,at:Date.now()};
       const delivered=push(peer,pendingCalls[peer]);
       let fcm=false;const peerU=await getUser(peer);
-      if(!delivered||needsFcm(peerU)){
+      {
         fcm=await sendFcmCall(peerU,{type:'incoming_call',callId,peer:me,kind,from_name:u.name,at:pendingCalls[peer].at})}
       return send(res,200,{matched:true,callId,peer,kind,initiator:true,ringing:true,delivered,fcm})}
     if(!waiting[kind].includes(me))waiting[kind].push(me);
@@ -409,7 +411,7 @@ const server=http.createServer((req,res)=>{
       push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}
     if(!/^__(TYPING|REACT)__/.test(plain)){
       /* App closed/outside: FCM top notification */
-      try{const sender=await getUser(me),peerU=await getUser(d.to);if(wsDelivered&&!needsFcm(peerU))throw new Error('foreground');
+      try{const sender=await getUser(me),peerU=await getUser(d.to);
        const prev=plain.indexOf('__GIFT__')===0?'Cravings gift':plain.indexOf('__STICKER__')===0?plain.slice(11):plain.indexOf('__IMG__')===0?'Photo message':plain.slice(0,80);
        const fname=String((sender&&sender.name)||'Soul').trim().split(/\s+/)[0];
        if(await sendFcmCall(peerU,{type:'new_message',peer:me,from_name:fname,text:prev,at:m.at,ttl:'3600s'})){

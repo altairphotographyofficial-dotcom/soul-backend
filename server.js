@@ -13,16 +13,32 @@ function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer '
 function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'*'});res.end(JSON.stringify(o))}
 function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(const ws of set)if(ws.readyState===1){try{ws.send(JSON.stringify(m));ok=true}catch(e){}}return ok}
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
+function isBusyUser(u){return !!u&&(Number(u.dnd_until||0)>Date.now()||u.manual_status==='busy')}
 function presenceOfUser(u){if(!u)return'offline';
- if(Number(u.dnd_until||0)>Date.now())return'offline';
+ if(isBusyUser(u))return'busy';
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
- if(at&&Date.now()-at<=50000&&st&&st!=='background')return'available';
- if(!at&&isOnline(u.id))return'available';
- return'offline'}
+ const fresh=at&&Date.now()-at<=50000&&st&&st!=='background';
+ if(!fresh)return (!at&&isOnline(u.id))?'available':'offline';
+ if(u.manual_status==='away'||st==='away')return'away';
+ return'available'}
 function presenceStateOf(u){if(!u)return'';const m=presenceMem[u.id];return m?m.state:(u.presence_state||'')}
 function needsFcm(u){if(!u||!u.fcm_token)return false;const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=presenceStateOf(u);return st==='background'||!at||Date.now()-at>50000||!isOnline(u.id)}
-function canRingOutside(u){return !!(u&&u.fcm_token&&Number(u.dnd_until||0)<=Date.now()&&u.account_status!=='suspended'&&u.account_status!=='deleted')}
-async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;const pr=presenceOfUser(u);const m={type:'presence',id:String(id),online:pr!=='offline',avail:u.avail||'',presence:pr,last_seen:0,dnd_until:Number(u.dnd_until||0)};for(const uid in clients)if(String(uid)!==String(id))push(uid,m)}catch(e){}}
+function canRingOutside(u){return !!(u&&u.fcm_token&&!isBusyUser(u)&&u.account_status!=='suspended'&&u.account_status!=='deleted')}
+async function areFriends(a,b){if(String(a)===String(b))return true;
+ if(pg){const r=await q("SELECT 1 FROM soul_friends WHERE a=$1 AND b=$2 AND status='accepted'",[a,b]);return r.length>0}
+ return db.friends.some(f=>f.a===a&&f.b===b&&f.status==='accepted')}
+async function presenceForViewer(u,viewerId){const pr=presenceOfUser(u);
+ if(!viewerId||String(viewerId)===String(u.id))return{presence:pr,last_seen:presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)};
+ const priv=u.presence_privacy||'everyone';
+ if(priv==='nobody')return{presence:'offline',last_seen:0};
+ if(priv==='friends'&&!(await areFriends(viewerId,u.id)))return{presence:'offline',last_seen:0};
+ /* last seen: friends/self always; everyone-privacy users show to all */
+ const showSeen=priv==='everyone'||await areFriends(viewerId,u.id);
+ return{presence:pr,last_seen:showSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0}}
+async function broadcastPresence(id){try{const u=await getUser(id);if(!u)return;
+ for(const uid in clients){if(String(uid)===String(id))continue;
+  const v=await presenceForViewer(u,uid);
+  push(uid,{type:'presence',id:String(id),online:v.presence==='available'||v.presence==='away',avail:u.avail||'',presence:v.presence,last_seen:v.last_seen,dnd_until:Number(u.dnd_until||0),manual_status:v.presence==='offline'&&u.presence_privacy==='nobody'?'auto':(u.manual_status||'auto')})}}catch(e){}}
 async function init(){if(!pg)return;
  await q(`CREATE TABLE IF NOT EXISTS soul_users(id TEXT PRIMARY KEY,name TEXT,phone TEXT UNIQUE,pass TEXT,gender TEXT,lang TEXT,bio TEXT,coins INT DEFAULT 0,earn NUMERIC DEFAULT 0,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_messages(id TEXT PRIMARY KEY,from_id TEXT,to_id TEXT,text TEXT,at BIGINT);
@@ -57,17 +73,20 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS free_video_mins INT DEFAULT 0;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS age INT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS account_status TEXT DEFAULT 'active';
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS manual_status TEXT DEFAULT 'auto';
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_privacy TEXT DEFAULT 'everyone';
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`)}
 init().catch(e=>console.log('db init',e.message));
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27 WHERE id=$28',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.id])}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30 WHERE id=$31',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id])}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(-10)}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
-function pub(u,showLastSeen){const pr=presenceOfUser(u);return{age:ageOfUser(u),account_status:u.account_status||'active',id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr!=='offline',presence:pr,last_seen:showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0,dnd_until:Number(u.dnd_until||0),invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',
+function pub(u,showLastSeen,view){const pr=view?view.presence:presenceOfUser(u);return{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),age:ageOfUser(u),account_status:u.account_status||'active',id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',
  photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',coins:u.coins,earn:Number(u.earn||0),at:Number(u.at||0),phone:u.phone,email:u.email||'',avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)}}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
  :[...db.users].sort((a,b)=>b.at-a.at)}
@@ -110,7 +129,7 @@ async function sendFcmCall(peerUser,data,force){
  try{
   const sa=await getFcmSa();
   if(!sa||!peerUser||!peerUser.fcm_token)return false;
-  if(!force&&Number(peerUser.dnd_until||0)>Date.now())return false; /* Do Not Disturb (cancel push force) */
+  if(!force&&isBusyUser(peerUser))return false; /* Do Not Disturb (cancel push force) */
   const at=await fcmAccessToken(sa);
   const r=await fetch('https://fcm.googleapis.com/v1/projects/'+sa.project_id+'/messages:send',{
    method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
@@ -122,7 +141,7 @@ async function sendFcmCall(peerUser,data,force){
     console.log('fcm send failed',r.status);return false}
   return true}catch(e){console.log('fcm error',e.message);return false}}
 function availAllows(u,kind){const a=String((u&&u.avail)||'');
- if(Number((u&&u.dnd_until)||0)>Date.now())return false;
+ if(isBusyUser(u))return false;
  if(a==='off')return false;
  if(!a)return true;
  return a==='audio/video'||a.includes(kind)}
@@ -190,12 +209,20 @@ const server=http.createServer((req,res)=>{
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u,true)})}
   if(url==='/presence'&&me){const st=['background','away','chat','souls'].includes(d.state)?d.state:'active';const at=Date.now();
-    presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;await saveUser(u)}
+    presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;
+     if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
+     if(['everyone','friends','nobody'].includes(d.presence_privacy))u.presence_privacy=d.presence_privacy;
+     if([1,2,5,10].includes(Number(d.away_after_min)))u.away_after_min=Number(d.away_after_min);
+     await saveUser(u)}
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);
     u.name=d.name||u.name;u.lang=d.lang||u.lang;
     u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
-    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);await saveUser(u);broadcastPresence(me);
+    if(d.photo!==undefined)u.photo=d.photo;if(d.avail!==undefined)u.avail=d.avail;if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);
+    if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
+    if(['everyone','friends','nobody'].includes(d.presence_privacy))u.presence_privacy=d.presence_privacy;
+    if([1,2,5,10].includes(Number(d.away_after_min)))u.away_after_min=Number(d.away_after_min);
+    await saveUser(u);broadcastPresence(me);
     return send(res,200,{ok:true,user:pub(u,true)})}
   if(url==='/fcm-token'&&me){const t=String(d.token||'').trim();
     const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
@@ -208,7 +235,8 @@ const server=http.createServer((req,res)=>{
     users=users.filter(u=>u.id!==me&&u.account_status!=='suspended'&&u.account_status!=='deleted');
     // opposite gender first (home feed), then others
     users.sort((a,b)=>((b.gender!==meU.gender)-(a.gender!==meU.gender))||(b.at-a.at));
-    return send(res,200,{users:users.slice(0,50).map(pub)})}
+    const top=users.slice(0,50),out=[];for(const x of top)out.push(pub(x,false,await presenceForViewer(x,me)));
+    return send(res,200,{users:out})}
   if(url==='/friends/request'&&me){
     if(pg)await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO NOTHING',[me,d.to,'pending',Date.now()]);
     else if(!db.friends.find(f=>f.a===me&&f.b===d.to))db.friends.push({a:me,b:d.to,status:'pending',at:Date.now()});
@@ -233,7 +261,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/friends'&&me){
     let fr=pg?await q('SELECT * FROM soul_friends WHERE a=$1 OR b=$1',[me])
       :db.friends.filter(f=>f.a===me||f.b===me);
-    const users=await allUsers();const byId={};users.forEach(u=>byId[u.id]=pub(u,true));
+    const users=await allUsers();const byId={};for(const u of users)byId[u.id]=pub(u,true,await presenceForViewer(u,me));
     const friends=[],requests=[],sent=[];
     fr.forEach(f=>{const other=f.a===me?f.b:f.a;if(!byId[other])return;
       if(f.status==='accepted'&&f.a===me)friends.push(byId[other]);
@@ -278,6 +306,7 @@ const server=http.createServer((req,res)=>{
       if(peerU.verify_status==='pending')return send(res,403,{error:'Indha Soul innum admin approval pending-la irukaanga. Approve aanadhum call panna mudiyum',pendingApproval:true});
       if(peerU.verify_status==='rejected')return send(res,403,{error:'Indha Soul account approve aagala'});
       if(!availAllows(peerU,kind))return send(res,403,{error:'She is unavailable for '+kind+' call right now',unavailable:true});
+      if(isBusyUser(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
       if(presenceOfUser(peerU)==='offline'&&!canRingOutside(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
       /* Peer WS ippo illanaalum call reject pannaadha: pendingCalls-la vechu
          avanga app open / WS reconnect / 4-sec poll-la ring pogum (60 sec). */
@@ -287,11 +316,11 @@ const server=http.createServer((req,res)=>{
       const all=await allUsers();const byId={};all.forEach(x=>byId[x.id]=x);
       const opp=x=>x&&x.verify_status!=='pending'&&x.verify_status!=='rejected'&&((u.gender==='Male')!==(x.gender==='Male'));
       for(const k of [kind]){
-        const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&presenceOfUser(byId[id])==='available'&&!Object.values(calls).some(c=>c.a===id||c.b===id));
+        const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&['available','away'].includes(presenceOfUser(byId[id]))&&!Object.values(calls).some(c=>c.a===id||c.b===id));
         if(idx>=0){peer=waiting[k].splice(idx,1)[0];break}}
       if(!peer){/* queue-la illana, online available opposite Soul-ku direct ring */
         const candList=all.filter(x=>x.id!==me&&opp(x)&&availAllows(x,kind)&&x.avail&&x.avail!=='off'&&
-          (x.avail.includes(kind)||x.avail==='audio/video')&&(presenceOfUser(x)==='available'||canRingOutside(x))&&!Object.values(calls).some(c=>c.a===x.id||c.b===x.id));
+          (x.avail.includes(kind)||x.avail==='audio/video')&&(['available','away'].includes(presenceOfUser(x))||canRingOutside(x))&&!Object.values(calls).some(c=>c.a===x.id||c.b===x.id));
         const cand=candList[Math.floor(Math.random()*candList.length)];
         if(cand)peer=cand.id}}
     if(peer){const callId=Date.now()+'';

@@ -86,11 +86,11 @@ async function fcmAccessToken(sa){
  const j=await r.json();if(!j.access_token)throw new Error('fcm oauth failed');
  _fcmAccess={token:j.access_token,exp:Date.now()+(j.expires_in||3600)*1000};
  return _fcmAccess.token}
-async function sendFcmCall(peerUser,data){
+async function sendFcmCall(peerUser,data,force){
  try{
   const sa=await getFcmSa();
   if(!sa||!peerUser||!peerUser.fcm_token)return false;
-  if(Number(peerUser.dnd_until||0)>Date.now())return false; /* Do Not Disturb */
+  if(!force&&Number(peerUser.dnd_until||0)>Date.now())return false; /* Do Not Disturb (cancel push force) */
   const at=await fcmAccessToken(sa);
   const r=await fetch('https://fcm.googleapis.com/v1/projects/'+sa.project_id+'/messages:send',{
    method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
@@ -295,7 +295,11 @@ const server=http.createServer((req,res)=>{
       if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);
       else db.calllogs.push(log);
       if(!c.answered){const caller=await getUser(c.a);await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
-      push(c.a===me?c.b:c.a,{type:'call_ended',callId:d.callId});delete pendingCalls[c.a];delete pendingCalls[c.b];delete calls[d.callId]}
+      const other=c.a===me?c.b:c.a;
+      push(other,{type:'call_ended',callId:d.callId});delete pendingCalls[c.a];delete pendingCalls[c.b];delete calls[d.callId];
+      /* Caller cut / decline: maru phone ring udane stop aaga cancel FCM (WS illanaalum) */
+      try{const otherU=await getUser(other);
+        await sendFcmCall(otherU,{type:'call_cancelled',callId:d.callId,at:Date.now()},true)}catch(e){}}
     return send(res,200,{ok:true})}
   if(url==='/messages'&&me&&req.method==='GET'){
     const withId=decodeURIComponent((req.url.split('with=')[1]||''));

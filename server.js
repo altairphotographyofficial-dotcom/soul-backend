@@ -23,7 +23,7 @@ function presenceOfUser(u){if(!u)return'offline';
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
  const fresh=at&&Date.now()-at<=20000&&st&&st!=='background';
  if(fresh)return'available'; /* app ulla = green */
- if(st==='background')return'away'; /* app veliya, net on = yellow */
+ if(st==='background'&&at&&Date.now()-at<=60000)return'away'; /* veliya 1 min yellow, apram red */
  return'offline'} /* net off / logout = red */
 function presenceStateOf(u){if(!u)return'';const m=presenceMem[u.id];return m?m.state:(u.presence_state||'')}
 function needsFcm(u){if(!u||!u.fcm_token)return false;const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=presenceStateOf(u);return st==='background'||!at||Date.now()-at>50000||!isOnline(u.id)}

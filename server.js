@@ -691,6 +691,12 @@ const server=http.createServer((req,res)=>{
       else return send(res,400,{error:'invalid action'});
       await saveUser(u);done++}
     return send(res,200,{ok:true,done})}
+  if(url==='/admin/add-hearts'){
+    if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
+    const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
+    const coins=Math.max(1,Math.min(100000,parseInt(d.coins,10)||0));u.coins=Number(u.coins||0)+coins;await saveUser(u);
+    await logActivity(u.id,'purchase','Admin added '+coins+' Hearts');
+    return send(res,200,{ok:true,coins:u.coins})}
   if(url==='/admin/data'){
     if(!adminAuthorized(req))
       return send(res,403,{error:'wrong key'});
@@ -717,27 +723,56 @@ const server=http.createServer((req,res)=>{
       users:users.map(u=>({id:u.id,account_status:u.account_status||'active',age:ageOfUser(u),name:u.name,phone:u.phone,email:u.email,gender:u.gender,lang:u.lang,dob:u.dob,avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score,voice_pitch:u.voice_pitch,coins:u.coins,earn:u.earn,joined:Number(u.at||0),last_seen:presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0),presence:presenceOfUser(u)}))})}
   if(url==='/admin'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});
     return res.end(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Soul Admin</title><body style="font-family:Georgia,serif;background:linear-gradient(180deg,#fff8ee,#f7e8dc);color:#4a1025;padding:20px;max-width:1100px;margin:auto">
-<h1 style="color:#7b1e3b">❤ Souls Admin Dashboard</h1><input id=k type=password placeholder="Admin key" style="padding:12px;border-radius:10px">
-<button onclick=load() style="padding:12px 20px;border-radius:10px;background:#7b1e3b;color:#ffe9b8;border:0">Open</button>
-<div id=out style="margin-top:20px"></div><script>
-function fmt(t){return t?new Date(Number(t)).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'-'}function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}function load(){out.innerHTML='Loading...';fetch('/admin/data',{headers:{'x-admin-key':document.getElementById('k').value.trim()}}).then(r=>r.json()).then(d=>{
-if(d.error){out.innerHTML='Wrong key';return}
-out.innerHTML='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0">'
-+[['Total Users',d.counts.users],['Online Now',d.counts.online||0],['Today Logins',d.counts.today_logins||0],['Today Logouts',d.counts.today_logouts||0],['New Today',d.counts.today_registers||0],['Purchases Today',d.counts.today_purchases||0],['Revenue Rs.',d.counts.revenue]].map(function(c){return '<div style="background:#ffffff;border:1px solid #d9a441;box-shadow:0 4px 14px rgba(123,30,59,.12);padding:14px;border-radius:14px;text-align:center"><div style="font-size:24px;font-weight:bold">'+c[1]+'</div><div>'+c[0]+'</div></div>'}).join('')+'</div>'
-+'<h2>🕒 Recent Activity</h2>'+((d.activity||[]).length?d.activity.slice(0,60).map(function(a){var icon=a.type==='login'?'🟢 Login':a.type==='logout'?'🔴 Logout':a.type==='register'?'🆕 New User':a.type==='purchase'?'💎 Purchase':a.type;return '<div style="background:#ffffff;padding:10px;border-radius:10px;margin:6px 0"><b>'+icon+'</b> — '+esc(a.name)+' ('+esc(a.gender)+') — '+esc(a.detail)+'<br><small>'+fmt(a.at)+'</small></div>'}).join(''):'<p>No activity yet. Login / logout / purchase inga varum.</p>')
-+'<h2>💎 Premium / Hearts Purchases</h2>'+((d.purchases||[]).length?d.purchases.map(function(t){return '<div style="background:#fff1e6;padding:10px;border-radius:10px;margin:6px 0"><b>'+esc(t.name)+'</b> — Rs.'+t.rupees+' — '+t.coins+' Hearts<br><small>'+fmt(t.at)+'</small></div>'}).join(''):'<p>No purchases yet.</p>')
-+'<h2>🔔 Report Review ('+((d.reports||[]).length)+')</h2>'+((d.reports||[]).length?(d.reports.map(r=>{var u=d.users.find(x=>x.id===r.about)||{};return '<div style="background:#fff1e6;border:1px solid #d9a441;box-shadow:0 4px 14px rgba(123,30,59,.12);padding:12px;border-radius:12px;margin:8px 0"><b>'+r.name+'</b> — '+r.count+' unique reports — Account: <b>'+(u.account_status||'active')+'</b><br>'+r.reasons.map(x=>'• '+esc(x.from)+': '+esc(x.reason)).join('<br>')+'<br><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin:8px 8px 0 0">Delete Account</button><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin-top:8px">Restore</button></div>'}).join('')):'<p>No reports</p>')
-+'<h2>Users '+d.counts.users+' (Male '+d.counts.male+' Female '+d.counts.female+') | Revenue Rs.'+d.counts.revenue+' | Pending Approval '+(d.pending||0)+'</h2>'
-+'<div style="background:#7b1e3b;color:#ffe9b8;padding:14px;border-radius:14px;margin:10px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center"><label><input type=checkbox id=selAll onchange="toggleAll(this.checked)"> Select All</label><span id=selCount>0 selected</span><button onclick="bulk(this.dataset.action)" data-action="delete" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px">Delete Selected</button><button onclick="bulk(this.dataset.action)" data-action="restore" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px">Restore Selected</button></div>'
-+d.users.map(u=>'<div style="background:#ffffff;padding:12px;border-radius:12px;margin:8px 0;border:1px solid #ecd9c8"><label style="float:right"><input type=checkbox class=user-check value="'+u.id+'" onchange="selUpdate()"> Select</label><b>'+u.name+'</b> — '+u.gender+' — '+u.phone+' — '+(u.lang||'')+'<br>Avatar: '+(u.avatar||'-')+' | Status: <b>'+u.verify_status+'</b>'+(u.voice_score!=null?' | AI Voice: '+u.voice_score+'% pitch '+u.voice_pitch+'Hz':'')+' — coins '+u.coins+' — earn Rs.'+u.earn
-+'<br>Account: <b>'+(u.account_status||'active')+'</b>'+(u.age?' | Age '+u.age:'')+'<br>Presence: <b>'+esc(u.presence||'offline')+'</b> | Joined: '+fmt(u.joined)+' | Last seen: '+fmt(u.last_seen)+'<br><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="delete" style="background:#dc2626;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin:8px 8px 0 0">Delete</button><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="restore" style="background:#16a34a;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin-top:8px">Restore</button>'
-+(u.verify_status==='pending'?'<br><button onclick="verify(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="approve" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin:8px 8px 0 0">Approve</button><button onclick="verify(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="reject" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px">Reject</button>':'')+'</div>').join('')}).catch(e=>{out.innerHTML='Error: '+esc(e.message||e)})}
-function account(id,action){if(!confirm(action+' this account?'))return;fetch('/admin/account',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':document.getElementById('k').value.trim()},body:JSON.stringify({id,action})}).then(r=>r.json()).then(()=>load())}
-function verify(id,action){fetch('/admin/verify',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':document.getElementById('k').value.trim()},body:JSON.stringify({id,action})}).then(r=>r.json()).then(()=>load())}
-function selUpdate(){var n=document.querySelectorAll('.user-check:checked').length;var e=document.getElementById('selCount');if(e)e.textContent=n+' selected'}
+<title>Souls Admin</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:Georgia,serif;background:linear-gradient(180deg,#fff8ee,#f6e3d3);color:#4a1025}
+header{background:linear-gradient(135deg,#4a1025,#7b1e3b 60%,#9a2a4a);color:#ffe9b8;padding:22px 26px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 8px 30px rgba(74,16,37,.35)}
+header h1{margin:0;font-size:28px;letter-spacing:.5px}header small{color:#f3d9a4}
+main{max-width:1150px;margin:auto;padding:22px}
+.card{background:rgba(255,255,255,.92);border:1px solid #ecd9c8;border-radius:20px;padding:20px;margin:14px 0;box-shadow:0 10px 30px rgba(123,30,59,.10)}
+input{padding:13px 16px;border:1px solid #d9b48f;border-radius:14px;font-size:16px;background:#fffdf8}
+button{padding:11px 18px;border:0;border-radius:14px;background:#7b1e3b;color:#ffe9b8;font-weight:bold;cursor:pointer}
+button.soft{background:#f7e8dc;color:#7b1e3b}button.red{background:#fbe3e3;color:#b91c1c}button.green{background:#d9f2df;color:#166534}button.gold{background:linear-gradient(135deg,#d9a441,#f3d9a4);color:#4a1025}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.stat{background:#fff;border:1px solid #ecd9c8;border-radius:20px;padding:20px;box-shadow:0 10px 26px rgba(123,30,59,.10)}
+.stat.dark{background:linear-gradient(135deg,#4a1025,#7b1e3b);color:#ffe9b8}
+.stat b{font-size:38px;display:block;margin-top:8px}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.tabs button{background:transparent;color:#7b1e3b}.tabs button.on{background:#7b1e3b;color:#ffe9b8}
+.row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 4px;border-bottom:1px solid #f0dfcf}
+.small{color:#8a6a55;font-size:14px}.bar{background:#7b1e3b;color:#ffe9b8;padding:14px;border-radius:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+</style>
+<header><div><h1>❤ Souls <small>Administration</small></h1></div><button class=soft onclick="location.reload()">Sign out</button></header>
+<main>
+<div class=card><input id=k type=password placeholder="Admin key" style="width:min(420px,70%)"> <button onclick=load()>Open Dashboard</button> <button class=soft onclick=load()>Refresh</button><div id=out style="margin-top:16px"></div></div>
+</main><script>
+var D=null;
+function fmt(t){return t?new Date(Number(t)).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'-'}
+function esc(v){return String(v==null?'':v).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function key(){return document.getElementById('k').value.trim()}
+function load(){out.innerHTML='Loading...';fetch('/admin/data',{headers:{'x-admin-key':key()}}).then(r=>r.json()).then(d=>{if(d.error){out.innerHTML='<b>Wrong key</b>';return}D=d;render()}).catch(e=>{out.innerHTML='Error: '+esc(e.message||e)})}
+function stat(label,val,dark){return '<div class="stat'+(dark?' dark':'')+'">'+label+'<b>'+val+'</b></div>'}
+function render(){var d=D;
+out.innerHTML='<p>● PostgreSQL connected · '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+'</p>'
++'<div class=stats>'+stat('Pending reports',(d.reports||[]).length,1)+stat('Accounts',d.counts.users)+stat('Revenue Rs.',d.counts.revenue)+stat('Online now',d.counts.online||0)+stat('Today logins',d.counts.today_logins||0)+stat('Today logouts',d.counts.today_logouts||0)+stat('New today',d.counts.today_registers||0)+stat('Purchases today',d.counts.today_purchases||0)+'</div>'
++'<div class=tabs><button class=on onclick="tab(this,this.dataset.tab)" data-tab="accounts">Accounts</button><button onclick="tab(this,this.dataset.tab)" data-tab="activity">Activity</button><button onclick="tab(this,this.dataset.tab)" data-tab="revenue">Revenue</button><button onclick="tab(this,this.dataset.tab)" data-tab="reports">Reports ('+(d.reports||[]).length+')</button></div>'
++'<section id=tab-accounts><h2>Accounts</h2><input id=q placeholder="Search by name, phone or ID" style="width:100%" oninput="renderUsers()">'
++'<div class=bar style="margin:12px 0"><label><input type=checkbox onchange="toggleAll(this.checked)"> Select All</label><span id=selCount>0 selected</span><button class=red onclick="bulk(this.dataset.action)" data-action="delete">Delete Selected</button><button class=green onclick="bulk(this.dataset.action)" data-action="restore">Restore Selected</button></div><div id=users></div></section>'
++'<section id=tab-activity style="display:none"><h2>Recent Activity</h2>'+((d.activity||[]).length?d.activity.slice(0,80).map(function(a){var icon=a.type==='login'?'🟢 Login':a.type==='logout'?'🔴 Logout':a.type==='register'?'🆕 New User':a.type==='purchase'?'💎 Purchase':a.type;return '<div class=row><div><b>'+icon+'</b> — '+esc(a.name)+' ('+esc(a.gender)+')<div class=small>'+esc(a.detail)+' · '+fmt(a.at)+'</div></div></div>'}).join(''):'<p>No activity yet.</p>')+'</section>'
++'<section id=tab-revenue style="display:none"><h2>Premium / Hearts Purchases</h2>'+((d.purchases||[]).length?d.purchases.map(function(t){return '<div class=row><div><b>'+esc(t.name)+'</b><div class=small>'+fmt(t.at)+'</div></div><b>Rs.'+t.rupees+' · '+t.coins+' Hearts</b></div>'}).join(''):'<p>No purchases yet.</p>')+'</section>'
++'<section id=tab-reports style="display:none"><h2>Report Review</h2>'+((d.reports||[]).length?d.reports.map(function(r){return '<div class=row><div><b>'+esc(r.name)+'</b> — '+r.count+' unique reports<div class=small>'+r.reasons.map(function(x){return '• '+esc(x.from)+': '+esc(x.reason)}).join('<br>')+'</div></div><div><button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete">Delete</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore">Restore</button></div></div>'}).join(''):'<p>No reports.</p>')+'</section>';
+renderUsers()}
+function renderUsers(){var q=(document.getElementById('q').value||'').toLowerCase();
+var list=D.users.filter(function(u){return !q||(u.name+' '+u.phone+' '+u.id+' '+(u.email||'')).toLowerCase().includes(q)});
+document.getElementById('users').innerHTML=list.map(function(u){
+return '<div class=row><div><label><input type=checkbox class=user-check value="'+u.id+'" onchange="selUpdate()"> </label><b>'+esc(u.name)+' #'+esc(String(u.id).slice(-6))+' · '+esc(u.gender)+'</b>'
++'<div class=small>'+esc(u.presence||'offline')+' · '+u.coins+' Hearts · Rs.'+u.earn+' earned · '+esc(u.account_status||'active')+'</div>'
++'<div class=small>'+esc(u.phone)+' · '+esc(u.email||'')+' · Joined '+fmt(u.joined)+' · Last seen '+fmt(u.last_seen)+'</div></div>'
++'<div><button class=gold onclick="addHearts(this.dataset.id)" data-id="'+u.id+'">Add Hearts</button> <button class=soft onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="suspend">Suspend</button> <button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="delete">Delete account</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="restore">Restore</button></div></div>'}).join('')||'<p>No accounts found.</p>';selUpdate()}
+function tab(btn,name){document.querySelectorAll('.tabs button').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');['accounts','activity','revenue','reports'].forEach(function(n){document.getElementById('tab-'+n).style.display=n===name?'':'none'})}
+function selUpdate(){var e=document.getElementById('selCount');if(e)e.textContent=document.querySelectorAll('.user-check:checked').length+' selected'}
 function toggleAll(v){document.querySelectorAll('.user-check').forEach(function(c){c.checked=v});selUpdate()}
-function bulk(action){var ids=[].map.call(document.querySelectorAll('.user-check:checked'),function(c){return c.value});if(!ids.length){alert('Select users first');return}if(!confirm(action+' '+ids.length+' selected accounts?'))return;fetch('/admin/accounts',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':document.getElementById('k').value.trim()},body:JSON.stringify({ids:ids,action:action})}).then(r=>r.json()).then(function(d){alert('Done: '+(d.done||0)+' accounts');load()})}
+function bulk(action){var ids=[].map.call(document.querySelectorAll('.user-check:checked'),function(c){return c.value});if(!ids.length){alert('Select users first');return}if(!confirm(action+' '+ids.length+' selected accounts?'))return;fetch('/admin/accounts',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({ids:ids,action:action})}).then(r=>r.json()).then(function(d){alert('Done: '+(d.done||0)+' accounts');load()})}
+function account(id,action){if(!confirm(action+' this account?'))return;fetch('/admin/account',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({id:id,action:action})}).then(r=>r.json()).then(()=>load())}
+function addHearts(id){var n=prompt('How many Hearts to add?','100');if(!n)return;fetch('/admin/add-hearts',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({id:id,coins:Number(n)})}).then(r=>r.json()).then(function(d){alert(d.ok?'Hearts added. Balance: '+d.coins:'Error');load()})}
 </script></body>`)}
   send(res,404,{error:'not found'});
   }catch(e){send(res,500,{error:e.message})}

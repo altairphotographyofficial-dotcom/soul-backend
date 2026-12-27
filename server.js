@@ -177,9 +177,8 @@ async function sendFcmCall(peerUser,data,force){
    method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
    body:JSON.stringify({message:{token:peerUser.fcm_token,
      data:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,String(v)])),
-     ...(data.type==='new_message'?{notification:{title:String(data.from_name||'Souls'),body:String(data.text||'New message')}}:{}),
      android:{priority:'HIGH',ttl:data.ttl||'30s',direct_boot_ok:true,
-       ...(data.type==='new_message'?{notification:{channel_id:'souls_messages_v3',sound:'default',default_vibrate_timings:true,visibility:'PUBLIC'}}:{})}}})});
+       ...(data.type==='new_message'?{notification:{channel_id:'souls_messages_v4',sound:'default',default_vibrate_timings:true,visibility:'PUBLIC'}}:{})}}})});
   if(!r.ok){const t=await r.text();
     if(/UNREGISTERED|INVALID_ARGUMENT/.test(t)){peerUser.fcm_token='';if(pg)await q('UPDATE soul_users SET fcm_token=$1 WHERE id=$2',['',peerUser.id]);else await saveUser(peerUser)}
     console.log('fcm send failed',r.status);return false}

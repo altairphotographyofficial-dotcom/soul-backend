@@ -86,6 +86,7 @@ async function init(){if(!pg)return;
  await q("UPDATE soul_users SET verify_status='approved' WHERE verify_status='pending'")}
 init().catch(e=>console.log('db init',e.message));
 async function logActivity(userId,type,detail){try{const a={id:Date.now()+''+Math.random().toString(36).slice(2,8),user_id:String(userId),type,detail:String(detail||''),at:Date.now()};if(pg)await q('INSERT INTO soul_activity VALUES($1,$2,$3,$4,$5)',[a.id,a.user_id,a.type,a.detail,a.at]);else db.activity.push(a)}catch(e){}}
+async function hardDeleteUser(id){if(pg){await q('DELETE FROM soul_reports WHERE about=$1 OR from_id=$1',[id]);await q('DELETE FROM soul_friends WHERE a=$1 OR b=$1',[id]);await q('DELETE FROM soul_blocks WHERE a=$1 OR b=$1',[id]);await q('DELETE FROM soul_notifs WHERE user_id=$1',[id]);await q('DELETE FROM soul_users WHERE id=$1',[id])}else{db.users=db.users.filter(u=>u.id!==id);db.reports=db.reports.filter(r=>r.about!==id&&r.from_id!==id);db.friends=db.friends.filter(f=>f.a!==id&&f.b!==id)}}
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
@@ -676,7 +677,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/admin/account'){
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
-    if(d.action==='delete'){u.account_status='deleted';u.avail='off'}
+    if(d.action==='delete'){await hardDeleteUser(u.id);return send(res,200,{ok:true,deleted:true})}
     else if(d.action==='restore'){u.account_status='active';
       if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id);
       await notify(u.id,'Your Souls account has been restored. Welcome back!')}
@@ -687,7 +688,7 @@ const server=http.createServer((req,res)=>{
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const ids=Array.isArray(d.ids)?d.ids.slice(0,500):[];let done=0;
     for(const id of ids){const u=await getUser(id);if(!u)continue;
-      if(d.action==='delete'){u.account_status='deleted';u.avail='off'}
+      if(d.action==='delete'){await hardDeleteUser(u.id);done++;continue}
       else if(d.action==='restore'){u.account_status='active';if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id)}
       else return send(res,400,{error:'invalid action'});
       await saveUser(u);done++}

@@ -10,6 +10,7 @@ function hash(p){return crypto.scryptSync(p,'soul-salt',32).toString('hex')}
 function hashNew(p){const salt=crypto.randomBytes(16).toString('hex');return 's2$'+salt+'$'+crypto.scryptSync(String(p||''),salt,32).toString('hex')}
 function verifyPass(p,stored){stored=String(stored||'');if(stored.startsWith('s2$')){const parts=stored.split('$');if(parts.length!==3)return false;const h=crypto.scryptSync(String(p||''),parts[1],32).toString('hex');return h.length===parts[2].length&&crypto.timingSafeEqual(Buffer.from(h),Buffer.from(parts[2]))}return stored===hash(p||'')}
 const AUTH_SECRET=process.env.AUTH_SECRET||process.env.ADMIN_KEY||'soul-admin-2026';
+function adminAuthorized(req){const expected=process.env.ADMIN_KEY||'';const given=String(req.headers['x-admin-key']||'');if(!expected||!given)return false;const a=Buffer.from(given),b=Buffer.from(expected);return a.length===b.length&&crypto.timingSafeEqual(a,b)}
 function token(u){const body=Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+3650*864e5})).toString('base64url');const sig=crypto.createHmac('sha256',AUTH_SECRET).update(body).digest('base64url');return body+'.'+sig}
 function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer ','');const parts=t.split('.');if(parts.length!==2)return null;const sig=crypto.createHmac('sha256',AUTH_SECRET).update(parts[0]).digest('base64url');if(sig.length!==parts[1].length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(parts[1])))return null;const d=JSON.parse(Buffer.from(parts[0],'base64url').toString());return d.exp>Date.now()?String(d.id):null}catch(e){return null}}
 function send(res,c,o){res.writeHead(c,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'*'});res.end(JSON.stringify(o))}
@@ -626,7 +627,7 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,already,report_count:count,suspended:suspended||target.account_status==='suspended'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/admin/google-config'){
-    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});
     if(!pg)return send(res,503,{error:'database illa'});
     const cid=String(d.web_client_id||d.client_id||d.value||'').trim();
@@ -636,7 +637,7 @@ const server=http.createServer((req,res)=>{
     _googleClientId=cid;
     return send(res,200,{ok:true,google:true})}
   if(url==='/admin/email-config'){
-    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});
     if(!pg)return send(res,503,{error:'database illa'});
     const cfg={provider:String(d.provider||'brevo').toLowerCase(),api_key:String(d.api_key||'').trim(),
@@ -648,7 +649,7 @@ const server=http.createServer((req,res)=>{
     _emailCfg=cfg;
     return send(res,200,{ok:true,email:true,email_provider:cfg.provider,email_from_domain:emailFromDomain(cfg)})}
   if(url==='/admin/fcm-config'){
-    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});
     if(!pg)return send(res,503,{error:'database illa'});
     const sa=parseSa(d.serviceAccount||d.firebase_service_account||d.value||'');
@@ -658,13 +659,13 @@ const server=http.createServer((req,res)=>{
     _fcmSa=sa;_fcmAccess={token:'',exp:0};
     return send(res,200,{ok:true,fcm:true,project_id:sa.project_id})}
   if(url==='/admin/verify'){
-    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
     u.verify_status=d.action==='approve'?'approved':'rejected';await saveUser(u);
     await notify(u.id,u.verify_status==='approved'?'Souls account approved!':'Souls verification rejected');
     return send(res,200,{ok:true,verify_status:u.verify_status})}
   if(url==='/admin/account'){
-    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))return send(res,403,{error:'wrong key'});
+    if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
     if(d.action==='delete'){u.account_status='deleted';u.avail='off'}
     else if(d.action==='restore'){u.account_status='active';
@@ -674,7 +675,7 @@ const server=http.createServer((req,res)=>{
     else return send(res,400,{error:'invalid action'});
     await saveUser(u);return send(res,200,{ok:true,account_status:u.account_status})}
   if(url==='/admin/data'){
-    if((req.headers['x-admin-key']||'')!==(process.env.ADMIN_KEY||'soul-admin-2026'))
+    if(!adminAuthorized(req))
       return send(res,403,{error:'wrong key'});
     const users=await allUsers();
     let revenue=0;const txns=pg?await q("SELECT COALESCE(sum(rupees),0) s FROM soul_txns WHERE kind='recharge'")

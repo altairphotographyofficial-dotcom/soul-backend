@@ -4,7 +4,7 @@ let pg=null;
 if(process.env.DATABASE_URL){const {Pool}=require('pg');
  pg=new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false}})}
 async function q(sql,p){return (await pg.query(sql,p)).rows}
-let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[],reports:[]};
+let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[],reports:[],activity:[]};
 const clients={},waiting={audio:[],video:[]},waitingAt={},calls={},pendingCalls={},presenceMem={};
 function hash(p){return crypto.scryptSync(p,'soul-salt',32).toString('hex')}
 function hashNew(p){const salt=crypto.randomBytes(16).toString('hex');return 's2$'+salt+'$'+crypto.scryptSync(String(p||''),salt,32).toString('hex')}
@@ -81,9 +81,11 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_privacy TEXT DEFAULT 'everyone';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS google_sub TEXT;
- CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)`);
+ CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT);
+ CREATE TABLE IF NOT EXISTS soul_activity(id TEXT PRIMARY KEY,user_id TEXT,type TEXT,detail TEXT,at BIGINT)`);
  await q("UPDATE soul_users SET verify_status='approved' WHERE verify_status='pending'")}
 init().catch(e=>console.log('db init',e.message));
+async function logActivity(userId,type,detail){try{const a={id:Date.now()+''+Math.random().toString(36).slice(2,8),user_id:String(userId),type,detail:String(detail||''),at:Date.now()};if(pg)await q('INSERT INTO soul_activity VALUES($1,$2,$3,$4,$5)',[a.id,a.user_id,a.type,a.detail,a.at]);else db.activity.push(a)}catch(e){}}
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
@@ -219,7 +221,7 @@ const server=http.createServer((req,res)=>{
   let d={};try{d=JSON.parse(body||'{}')}catch(e){}
   const url=req.url.split('?')[0],me=auth(req);
   try{
-  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token'];
+  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout'];
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
@@ -238,6 +240,7 @@ const server=http.createServer((req,res)=>{
       if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
       if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
       if(!u.google_sub){u.google_sub=g.sub;await saveUser(u)}
+      await logActivity(u.id,'login','Google login');
       return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
     const prof=d.profile||null;
     if(!prof)return send(res,200,{needs_profile:true,google:{name:g.name,email:g.email}});
@@ -262,6 +265,7 @@ const server=http.createServer((req,res)=>{
     else db.users.push(u);
     for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
       await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
+    await logActivity(u.id,'register','Google sign up');
     return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
   if(url==='/auth/check'){
     const users=await authUsers();
@@ -300,6 +304,7 @@ const server=http.createServer((req,res)=>{
     // notify opposite gender users: new soul joined
     for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
       await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
+    await logActivity(u.id,'register','New account');
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/login'){const users=await authUsers();
     const lid=String(d.phone||d.email||d.id||'').trim().toLowerCase();if(!lid||!d.password)return send(res,400,{error:'Enter mobile/email and password'});const _lp=normPhone(lid);
@@ -310,6 +315,7 @@ const server=http.createServer((req,res)=>{
     if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
     if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
+    await logActivity(u.id,'login','Password login');
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
     const users=await authUsers();
@@ -337,6 +343,7 @@ const server=http.createServer((req,res)=>{
     if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password must be at least 6 characters.'});
     u.pass=hashNew(d.password);u.reset_code='';u.reset_at=0;await saveUser(u);
     return send(res,200,{ok:true,message:'Password changed. Please log in.'})}
+  if(url==='/logout'&&me){await logActivity(me,'logout','Logout');presenceMem[me]={state:'background',at:Date.now()};const u=await getUser(me);if(u){u.presence_state='background';u.last_seen=Date.now();await saveUser(u)}return send(res,200,{ok:true})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls'].includes(d.state)?d.state:'inapp';const at=Date.now();
@@ -424,6 +431,7 @@ const server=http.createServer((req,res)=>{
     const t={id:Date.now()+'',user_id:me,kind:'recharge',coins,rupees:d.rupees,note:'demo',at:Date.now()};
     if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,me,t.kind,coins,d.rupees,'demo',t.at]);
     else db.txns.push(t);
+    await logActivity(me,'purchase','Hearts pack Rs.'+d.rupees+' ('+coins+' Hearts)');
     return send(res,200,{ok:true,coins:u.coins,demo:true})}
   if(url==='/wallet/txns'&&me){
     let list=pg?await q('SELECT * FROM soul_txns WHERE user_id=$1 ORDER BY at DESC LIMIT 50',[me])
@@ -681,7 +689,14 @@ const server=http.createServer((req,res)=>{
     let revenue=0;const txns=pg?await q("SELECT COALESCE(sum(rupees),0) s FROM soul_txns WHERE kind='recharge'")
       :[{s:db.txns.filter(t=>t.kind==='recharge').reduce((a,t)=>a+Number(t.rupees),0)}];
     revenue=txns[0].s;
-    return send(res,200,{counts:{users:users.length,revenue,
+    const _byId={};users.forEach(u=>_byId[u.id]=u);
+    let activity=[];try{activity=pg?await q('SELECT * FROM soul_activity ORDER BY at DESC LIMIT 300'):[...db.activity].sort((a,b)=>b.at-a.at).slice(0,300)}catch(e){}
+    activity=activity.map(a=>({type:a.type,detail:a.detail,at:Number(a.at),name:(_byId[a.user_id]||{}).name||a.user_id,gender:(_byId[a.user_id]||{}).gender||''}));
+    let purchases=[];try{purchases=pg?await q("SELECT * FROM soul_txns WHERE kind='recharge' ORDER BY at DESC LIMIT 100"):db.txns.filter(t=>t.kind==='recharge').slice(-100).reverse()}catch(e){}
+    purchases=purchases.map(t=>({name:(_byId[t.user_id]||{}).name||t.user_id,gender:(_byId[t.user_id]||{}).gender||'',rupees:Number(t.rupees||0),coins:Number(t.coins||0),at:Number(t.at),note:t.note||''}));
+    const _ist=Date.now()+19800000,_dayStart=Math.floor(_ist/86400000)*86400000-19800000;
+    const _today=t=>activity.filter(a=>a.type===t&&a.at>=_dayStart).length;
+    return send(res,200,{activity,purchases,counts:{users:users.length,revenue,online:users.filter(u=>['available','away'].includes(presenceOfUser(u))).length,today_logins:_today('login'),today_logouts:_today('logout'),today_registers:_today('register'),today_purchases:purchases.filter(t=>t.at>=_dayStart).length,
       male:users.filter(u=>u.gender==='Male').length,
       female:users.filter(u=>u.gender==='Female').length},
       pending:users.filter(u=>u.verify_status==='pending').length,
@@ -690,19 +705,23 @@ const server=http.createServer((req,res)=>{
         const groups={};rows.forEach(r=>{if(!groups[r.about])groups[r.about]={about:r.about,name:byId[r.about]||r.about,reporters:new Set(),reasons:[],latest:0};
           groups[r.about].reporters.add(r.from_id);groups[r.about].reasons.push({from:byId[r.from_id]||r.from_id,reason:r.reason,at:Number(r.at)});groups[r.about].latest=Math.max(groups[r.about].latest,Number(r.at))});
         return Object.values(groups).map(g=>({about:g.about,name:g.name,count:g.reporters.size,reasons:g.reasons,latest:g.latest})).sort((a,b)=>b.count-a.count||b.latest-a.latest)})(),
-      users:users.map(u=>({id:u.id,account_status:u.account_status||'active',age:ageOfUser(u),name:u.name,phone:u.phone,email:u.email,gender:u.gender,lang:u.lang,dob:u.dob,avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score,voice_pitch:u.voice_pitch,coins:u.coins,earn:u.earn}))})}
+      users:users.map(u=>({id:u.id,account_status:u.account_status||'active',age:ageOfUser(u),name:u.name,phone:u.phone,email:u.email,gender:u.gender,lang:u.lang,dob:u.dob,avatar:u.avatar||'',verify_status:u.verify_status||'approved',voice_score:u.voice_score,voice_pitch:u.voice_pitch,coins:u.coins,earn:u.earn,joined:Number(u.at||0),last_seen:presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0),presence:presenceOfUser(u)}))})}
   if(url==='/admin'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});
     return res.end(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Soul Admin</title><body style="font-family:sans-serif;background:#160a2e;color:#fff;padding:20px">
 <h1>Soul Admin Dashboard</h1><input id=k type=password placeholder="Admin key" style="padding:12px;border-radius:10px">
 <button onclick=load() style="padding:12px 20px;border-radius:10px;background:#ec4899;color:#fff;border:0">Open</button>
 <div id=out style="margin-top:20px"></div><script>
-function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}function load(){out.innerHTML='Loading...';fetch('/admin/data',{headers:{'x-admin-key':document.getElementById('k').value.trim()}}).then(r=>r.json()).then(d=>{
+function fmt(t){return t?new Date(Number(t)).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'-'}function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}function load(){out.innerHTML='Loading...';fetch('/admin/data',{headers:{'x-admin-key':document.getElementById('k').value.trim()}}).then(r=>r.json()).then(d=>{
 if(d.error){out.innerHTML='Wrong key';return}
-out.innerHTML='<h2>🔔 Report Review ('+((d.reports||[]).length)+')</h2>'+((d.reports||[]).length?(d.reports.map(r=>{var u=d.users.find(x=>x.id===r.about)||{};return '<div style="background:#3b1030;border:1px solid #ec4899;padding:12px;border-radius:12px;margin:8px 0"><b>'+r.name+'</b> — '+r.count+' unique reports — Account: <b>'+(u.account_status||'active')+'</b><br>'+r.reasons.map(x=>'• '+esc(x.from)+': '+esc(x.reason)).join('<br>')+'<br><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin:8px 8px 0 0">Delete Account</button><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin-top:8px">Restore</button></div>'}).join('')):'<p>No reports</p>')
+out.innerHTML='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0">'
++[['Total Users',d.counts.users],['Online Now',d.counts.online||0],['Today Logins',d.counts.today_logins||0],['Today Logouts',d.counts.today_logouts||0],['New Today',d.counts.today_registers||0],['Purchases Today',d.counts.today_purchases||0],['Revenue Rs.',d.counts.revenue]].map(function(c){return '<div style="background:#241040;border:1px solid #ec4899;padding:14px;border-radius:14px;text-align:center"><div style="font-size:24px;font-weight:bold">'+c[1]+'</div><div>'+c[0]+'</div></div>'}).join('')+'</div>'
++'<h2>🕒 Recent Activity</h2>'+((d.activity||[]).length?d.activity.slice(0,60).map(function(a){var icon=a.type==='login'?'🟢 Login':a.type==='logout'?'🔴 Logout':a.type==='register'?'🆕 New User':a.type==='purchase'?'💎 Purchase':a.type;return '<div style="background:#241040;padding:10px;border-radius:10px;margin:6px 0"><b>'+icon+'</b> — '+esc(a.name)+' ('+esc(a.gender)+') — '+esc(a.detail)+'<br><small>'+fmt(a.at)+'</small></div>'}).join(''):'<p>No activity yet. Login / logout / purchase inga varum.</p>')
++'<h2>💎 Premium / Hearts Purchases</h2>'+((d.purchases||[]).length?d.purchases.map(function(t){return '<div style="background:#3b1030;padding:10px;border-radius:10px;margin:6px 0"><b>'+esc(t.name)+'</b> — Rs.'+t.rupees+' — '+t.coins+' Hearts<br><small>'+fmt(t.at)+'</small></div>'}).join(''):'<p>No purchases yet.</p>')
++'<h2>🔔 Report Review ('+((d.reports||[]).length)+')</h2>'+((d.reports||[]).length?(d.reports.map(r=>{var u=d.users.find(x=>x.id===r.about)||{};return '<div style="background:#3b1030;border:1px solid #ec4899;padding:12px;border-radius:12px;margin:8px 0"><b>'+r.name+'</b> — '+r.count+' unique reports — Account: <b>'+(u.account_status||'active')+'</b><br>'+r.reasons.map(x=>'• '+esc(x.from)+': '+esc(x.reason)).join('<br>')+'<br><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin:8px 8px 0 0">Delete Account</button><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin-top:8px">Restore</button></div>'}).join('')):'<p>No reports</p>')
 +'<h2>Users '+d.counts.users+' (Male '+d.counts.male+' Female '+d.counts.female+') | Revenue Rs.'+d.counts.revenue+' | Pending Approval '+(d.pending||0)+'</h2>'
 +d.users.map(u=>'<div style="background:#241040;padding:12px;border-radius:12px;margin:8px 0"><b>'+u.name+'</b> — '+u.gender+' — '+u.phone+' — '+(u.lang||'')+'<br>Avatar: '+(u.avatar||'-')+' | Status: <b>'+u.verify_status+'</b>'+(u.voice_score!=null?' | AI Voice: '+u.voice_score+'% pitch '+u.voice_pitch+'Hz':'')+' — coins '+u.coins+' — earn Rs.'+u.earn
-+'<br>Account: <b>'+(u.account_status||'active')+'</b>'+(u.age?' | Age '+u.age:'')+'<br><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="delete" style="background:#dc2626;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin:8px 8px 0 0">Delete</button><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="restore" style="background:#16a34a;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin-top:8px">Restore</button>'
++'<br>Account: <b>'+(u.account_status||'active')+'</b>'+(u.age?' | Age '+u.age:'')+'<br>Presence: <b>'+esc(u.presence||'offline')+'</b> | Joined: '+fmt(u.joined)+' | Last seen: '+fmt(u.last_seen)+'<br><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="delete" style="background:#dc2626;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin:8px 8px 0 0">Delete</button><button onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="restore" style="background:#16a34a;color:#fff;border:0;padding:8px 14px;border-radius:10px;margin-top:8px">Restore</button>'
 +(u.verify_status==='pending'?'<br><button onclick="verify(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="approve" style="background:#16a34a;color:#fff;border:0;padding:10px 16px;border-radius:10px;margin:8px 8px 0 0">Approve</button><button onclick="verify(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="reject" style="background:#dc2626;color:#fff;border:0;padding:10px 16px;border-radius:10px">Reject</button>':'')+'</div>').join('')}).catch(e=>{out.innerHTML='Error: '+esc(e.message||e)})}
 function account(id,action){if(!confirm(action+' this account?'))return;fetch('/admin/account',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':document.getElementById('k').value.trim()},body:JSON.stringify({id,action})}).then(r=>r.json()).then(()=>load())}
 function verify(id,action){fetch('/admin/verify',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':document.getElementById('k').value.trim()},body:JSON.stringify({id,action})}).then(r=>r.json()).then(()=>load())}

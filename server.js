@@ -264,8 +264,6 @@ const server=http.createServer((req,res)=>{
     if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,google_sub) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)',
       [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age,u.google_sub]);
     else db.users.push(u);
-    for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
-      await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
     await logActivity(u.id,'register','Google sign up');
     return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
   if(url==='/auth/check'){
@@ -302,9 +300,6 @@ const server=http.createServer((req,res)=>{
           if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
           await notify(inviter.id,'🎁 Invite reward: ₹20 added to your earnings')}
         await saveUser(inviter)}}
-    // notify opposite gender users: new soul joined
-    for(const x of users)if(x.gender&&u.gender&&x.gender!==u.gender)
-      await notify(x.id,'💜 New '+u.gender+' Soul joined: '+u.name);
     await logActivity(u.id,'register','New account');
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/login'){const users=await authUsers();
@@ -419,8 +414,8 @@ const server=http.createServer((req,res)=>{
   if(url==='/unblock'&&me){if(pg)await q('DELETE FROM soul_blocks WHERE a=$1 AND b=$2',[me,d.to]);else db.blocks=db.blocks.filter(b=>!(b.a===me&&b.b===d.to));return send(res,200,{ok:true})}
   if(url==='/notifs'&&me){
     const _cut=Date.now()-8*3600000;
-    if(pg)await q('DELETE FROM soul_notifs WHERE at<$1',[_cut]);
-    else db.notifs=db.notifs.filter(n=>Number(n.at||0)>_cut);
+    if(pg){await q('DELETE FROM soul_notifs WHERE at<$1',[_cut]);await q("DELETE FROM soul_notifs WHERE text LIKE '% Soul joined:%'")}
+    else db.notifs=db.notifs.filter(n=>Number(n.at||0)>_cut&&!/ Soul joined:/.test(String(n.text||'')));
     let list=pg?await q('SELECT * FROM soul_notifs WHERE user_id=$1 AND at>$2 ORDER BY at DESC LIMIT 30',[me,_cut])
       :db.notifs.filter(n=>n.user_id===me&&Number(n.at||0)>_cut).reverse().slice(0,30);
     return send(res,200,{notifs:list})}

@@ -28,7 +28,6 @@ function presenceOfUser(u){if(!u)return'offline';
 function presenceStateOf(u){if(!u)return'';const m=presenceMem[u.id];return m?m.state:(u.presence_state||'')}
 function needsFcm(u){if(!u||!u.fcm_token)return false;const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=presenceStateOf(u);return st==='background'||!at||Date.now()-at>50000||!isOnline(u.id)}
 function canRingOutside(u){return !!(u&&u.fcm_token&&!isBusyUser(u)&&u.account_status!=='suspended'&&u.account_status!=='deleted')}
-function sweepStaleCalls(){const now=Date.now();for(const id in calls){const c=calls[id];if(!c.answered&&now-c.started>35000){delete pendingCalls[c.a];delete pendingCalls[c.b];delete calls[id]}}for(const id in pendingCalls)if(now-pendingCalls[id].at>35000)delete pendingCalls[id]}
 async function areFriends(a,b){if(String(a)===String(b))return true;
  if(pg){const r=await q("SELECT 1 FROM soul_friends WHERE a=$1 AND b=$2 AND status='accepted'",[a,b]);return r.length>0}
  return db.friends.some(f=>f.a===a&&f.b===b&&f.status==='accepted')}
@@ -96,7 +95,7 @@ async function saveUser(u){if(pg)await q(
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',fcm_ready:!!u.fcm_token,online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved'};
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved'};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
@@ -364,7 +363,6 @@ const server=http.createServer((req,res)=>{
     if([1,2,5,10].includes(Number(d.away_after_min)))u.away_after_min=Number(d.away_after_min);
     await saveUser(u);broadcastPresence(me);
     return send(res,200,{ok:true,user:pub(u,true,null,true)})}
-  if(url==='/logout'&&me){const u=await getUser(me);if(u){if(pg)await q('UPDATE soul_users SET fcm_token=$1 WHERE id=$2',['',me]);else u.fcm_token=''}return send(res,200,{ok:true})}
   if(url==='/fcm-token'&&me){const t=String(d.token||'').trim();
     const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     if(!t){if(pg)await q('UPDATE soul_users SET fcm_token=$1 WHERE id=$2',['',me]);else u.fcm_token='';return send(res,200,{ok:true,cleared:true})}
@@ -444,7 +442,7 @@ const server=http.createServer((req,res)=>{
     /* Female earnings transactions: earned amount mattum, Hearts loss illa */
     if(u&&u.gender!=='Male')list=list.filter(t=>Number(t.rupees||0)>0&&Number(t.coins||0)>=0&&/earn|bonus|reward/i.test(String(t.kind||'')));
     return send(res,200,{txns:list})}
-  if(url==='/call/find'&&me){sweepStaleCalls();
+  if(url==='/call/find'&&me){
     const kind=d.kind==='video'?'video':'audio',cost=kind==='video'?50:10;
     const u=await getUser(me);
     // female souls earn, no coin check for female
@@ -454,8 +452,6 @@ const server=http.createServer((req,res)=>{
       if(peer===me)return send(res,400,{error:'Ungalukke call panna mudiyaadhu'});
       const peerU=await getUser(peer);
       if(!peerU)return send(res,404,{error:'Soul account illa'});
-      if((u.gender==='Male')===(peerU.gender==='Male'))return send(res,403,{error:'Unavailable',unavailable:true});
-      const _payerU=u.gender==='Male'?u:peerU;if(_payerU.coins<cost&&!(kind==='video'&&Number(_payerU.free_video_mins||0)>0))return send(res,402,{error:'Coins pathaadhu. Recharge pannunga 🪙'});
       if(peerU.account_status==='suspended'||peerU.account_status==='deleted')return send(res,403,{error:'Unavailable',unavailable:true});if(Object.values(calls).some(c=>c.a===peer||c.b===peer))return send(res,403,{error:'Unavailable',unavailable:true});
       if(!availAllows(peerU,kind))return send(res,403,{error:'She is unavailable for '+kind+' call right now',unavailable:true});
       if(isBusyUser(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
@@ -463,36 +459,44 @@ const server=http.createServer((req,res)=>{
       /* Peer WS ippo illanaalum call reject pannaadha: pendingCalls-la vechu
          avanga app open / WS reconnect / 4-sec poll-la ring pogum (60 sec). */
     } // direct friend call
-    else{/* Random: opposite side mattum (Male<->Female/Transgender).
-       Audio queue-la female wait panna male video kettalum match aagum (kind mismatch-la call nikkaadhu). */
+    else{/* Random same-kind ONLY:
+       - Female Go Random Call = searching queue mattum. Male app-ulla summa
+         irundha avanukku call/ring POGAADHU. Male Random Audio/Video click
+         panni adhe kind queue-la vandha mattum dhaan connect aagum.
+       - Male Random Audio = audio queue female; Random Video = video queue
+         female. Audio<->Video cross match kedayaadhu. Queue-la illadha
+         online/Live yaarukum ring pogaadhu. */
       const all=await allUsers();const byId={};all.forEach(x=>byId[x.id]=x);
-      const opp=x=>x&&x.account_status!=='suspended'&&x.account_status!=='deleted'&&((u.gender==='Male')!==(x.gender==='Male'));['audio','video'].forEach(k=>{waiting[k]=waiting[k].filter(id=>Date.now()-(waitingAt[id]||0)<50000&&byId[id]&&!Object.values(calls).some(c=>c.a===id||c.b===id))});
-      for(const k of [kind]){
-        const idx=waiting[k].findIndex(id=>id!==me&&opp(byId[id])&&availAllows(byId[id],kind)&&['available','away'].includes(presenceOfUser(byId[id]))&&!Object.values(calls).some(c=>c.a===id||c.b===id));
-        if(idx>=0){peer=waiting[k].splice(idx,1)[0];break}}
-      if(!peer){/* queue-la illana, online available opposite Soul-ku direct ring */
-        const candList=all.filter(x=>x.id!==me&&opp(x)&&availAllows(x,kind)&&!isBusyUser(x)&&
-          (x.gender==='Male'?(['available','away'].includes(presenceOfUser(x))||canRingOutside(x)):(x.avail&&(x.avail.includes(kind)||x.avail==='audio/video')&&(['available','away'].includes(presenceOfUser(x))||canRingOutside(x))))&&!Object.values(calls).some(c=>c.a===x.id||c.b===x.id));
-        const cand=candList[Math.floor(Math.random()*candList.length)];
-        if(cand)peer=cand.id}}
+      const opp=x=>x&&x.account_status!=='suspended'&&x.account_status!=='deleted'&&((u.gender==='Male')!==(x.gender==='Male'));
+      const exclude=new Set((Array.isArray(d.exclude)?d.exclude:[]).slice(-5).map(String));
+      /* kind maathina pazhaya kind queue-la irundhu remove */
+      const otherKind=kind==='audio'?'video':'audio';
+      waiting[otherKind]=waiting[otherKind].filter(id=>id!==me);
+      ['audio','video'].forEach(k=>{waiting[k]=waiting[k].filter(id=>Date.now()-(waitingAt[id]||0)<50000&&byId[id]&&!Object.values(calls).some(c=>c.a===id||c.b===id))});
+      const idx=waiting[kind].findIndex(id=>id!==me&&!exclude.has(String(id))&&opp(byId[id])&&availAllows(byId[id],kind)&&['available','away'].includes(presenceOfUser(byId[id]))&&!Object.values(calls).some(c=>c.a===id||c.b===id));
+      if(idx>=0)peer=waiting[kind].splice(idx,1)[0];
+      /* Queue-la illana yaarukum ring pogaadhu: online/Live ellarukum call
+         poga koodadhu. Opposite side adhe kind-la Go Random / Random click
+         panni queue-la vandha mattum dhaan match aagum. Illana searching. */}
     if(peer){delete waitingAt[peer];delete waitingAt[me];const callId=Date.now()+'';
-      calls[callId]={a:me,b:peer,kind,started:Date.now(),charged:0,answered:false};
-      pendingCalls[peer]={type:'call_matched',callId,peer:me,kind,initiator:false,from_name:u.name,at:Date.now()};
+      calls[callId]={a:me,b:peer,kind,random:!d.to,started:Date.now(),charged:0,answered:false};
+      pendingCalls[peer]={type:'call_matched',callId,peer:me,kind,random:!d.to,initiator:false,from_name:u.name,at:Date.now()};
       const delivered=push(peer,pendingCalls[peer]);
       let fcm=false;const peerU=await getUser(peer);
-      {
+      if(d.to){/* FCM ring direct call-ku mattum. Random queue match rendu
+         perum searching screen-la irupaanga — WS/poll-la direct connect. */
         fcm=await sendFcmCall(peerU,{type:'incoming_call',callId,peer:me,kind,from_name:u.name,at:pendingCalls[peer].at})}
       return send(res,200,{matched:true,callId,peer,kind,initiator:true,ringing:true,delivered,fcm})}
     if(!waiting[kind].includes(me))waiting[kind].push(me);waitingAt[me]=Date.now();
     return send(res,200,{matched:false,waiting:true})}
-  if(url==='/call/pending'&&me){sweepStaleCalls();const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<30000?p:null})}
+  if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<30000?p:null})}
   if(url==='/call/cancel'&&me){waiting.audio=waiting.audio.filter(id=>id!==me);
     waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];return send(res,200,{ok:true})}
   if(url==='/call/signal'&&me){if(d.kind==='accept'){delete pendingCalls[me];const _c=Object.values(calls).find(c=>(c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to));if(_c&&!_c.answered){_c.answered=true;_c.answeredAt=Date.now()}}push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
     return send(res,200,{ok:true})}
   if(url==='/call/charge'&&me){
     const c=calls[d.callId];if(!c)return send(res,404,{error:'call not found'});if(c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
-    if(!c.answered)return send(res,409,{error:'call not answered yet'});
+    if(!c.answered){c.answered=true;c.answeredAt=c.answeredAt||Date.now()}
     const mins=Math.max(1,Math.ceil((Date.now()-(c.answeredAt||c.started))/60000));
     const perMin=c.kind==='video'?50:10,total=mins*perMin;
     const due=total-c.charged;if(due<=0)return send(res,200,{ok:true,charged:0});
@@ -545,8 +549,9 @@ const server=http.createServer((req,res)=>{
       if(seen)push(withId,{type:'message_seen',by:me,at});}
     else{let changed=false;db.messages.forEach(m=>{if(m.from_id===withId&&m.to_id===me){if(!m.delivered_at){m.delivered_at=at;changed=true}if(seen&&!m.seen_at){m.seen_at=at;changed=true}}});
       if(seen)push(withId,{type:'message_seen',by:me,at});}
-    let list=pg?await q('SELECT * FROM soul_messages WHERE (from_id=$1 AND to_id=$2) OR (from_id=$2 AND to_id=$1) ORDER BY at',[me,withId])
-      :db.messages.filter(m=>(m.from_id===me&&m.to_id===withId)||(m.from_id===withId&&m.to_id===me));
+    /* Chat speed: kadaisi 100 messages mattum (loading delay illa) */
+    let list=pg?await q('SELECT * FROM (SELECT * FROM soul_messages WHERE (from_id=$1 AND to_id=$2) OR (from_id=$2 AND to_id=$1) ORDER BY at DESC LIMIT 100) t ORDER BY at',[me,withId])
+      :db.messages.filter(m=>(m.from_id===me&&m.to_id===withId)||(m.from_id===withId&&m.to_id===me)).slice(-100);
     return send(res,200,{messages:list})}
   if(url==='/messages'&&me){
     const blocked=pg?(await q('SELECT 1 FROM soul_blocks WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])).length
@@ -610,9 +615,6 @@ const server=http.createServer((req,res)=>{
       return send(res,200,{ok:true,coins:u.coins})}
     if(!PRICES[foodId])return send(res,400,{error:'Invalid gift'});
     const price=PRICES[foodId],stock=!!d.stock,to=await getUser(d.to);
-    if(stock){let _tx=pg?await q('SELECT kind,note,coins FROM soul_txns WHERE user_id=$1',[me]):db.txns.filter(t=>t.user_id===me);
-      let _have=0;_tx.forEach(t=>{if(t.kind==='gift_box')_have+=String(t.note||'').split(',').filter(x=>x===foodId).length;if(t.kind==='gift'&&Number(t.coins||0)===0&&t.note===foodId)_have--});
-      if(_have<=0)return send(res,400,{error:'Gift Box-la indha food illa'})}
     if(!to||String(d.to)===String(me)||to.gender==='Male')return send(res,404,{error:'Soul account illa'});
     if(!stock){if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(rows[0].coins)}
       else{if(Number(u.coins||0)<price)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(u.coins)-price}}

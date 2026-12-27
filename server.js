@@ -221,7 +221,7 @@ const server=http.createServer((req,res)=>{
   let d={};try{d=JSON.parse(body||'{}')}catch(e){}
   const url=req.url.split('?')[0],me=auth(req);
   try{
-  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout'];
+  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout','/delete-account'];
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
@@ -344,6 +344,7 @@ const server=http.createServer((req,res)=>{
     u.pass=hashNew(d.password);u.reset_code='';u.reset_at=0;await saveUser(u);
     return send(res,200,{ok:true,message:'Password changed. Please log in.'})}
   if(url==='/logout'&&me){await logActivity(me,'logout','Logout');presenceMem[me]={state:'background',at:Date.now()};const u=await getUser(me);if(u){u.presence_state='background';u.last_seen=Date.now();await saveUser(u)}return send(res,200,{ok:true})}
+  if(url==='/delete-account'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});u.account_status='deleted';u.avail='off';u.fcm_token='';await saveUser(u);await logActivity(me,'delete','Account deleted by user');return send(res,200,{ok:true})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls'].includes(d.state)?d.state:'inapp';const at=Date.now();

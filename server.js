@@ -239,6 +239,7 @@ const server=http.createServer((req,res)=>{
     if(u){
       if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
       if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
+    if(u.account_status==='delete_requested')return send(res,403,{error:'Delete request pending Admin approval.',delete_requested:true});
       if(!u.google_sub){u.google_sub=g.sub;await saveUser(u)}
       await logActivity(u.id,'login','Google login');
       return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
@@ -315,6 +316,7 @@ const server=http.createServer((req,res)=>{
     if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended after multiple reports. Please contact Help & Support.',suspended:true});
     if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
+    if(u.account_status==='delete_requested')return send(res,403,{error:'Delete request pending Admin approval.',delete_requested:true});
     await logActivity(u.id,'login','Password login');
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
@@ -344,7 +346,7 @@ const server=http.createServer((req,res)=>{
     u.pass=hashNew(d.password);u.reset_code='';u.reset_at=0;await saveUser(u);
     return send(res,200,{ok:true,message:'Password changed. Please log in.'})}
   if(url==='/logout'&&me){await logActivity(me,'logout','Logout');presenceMem[me]={state:'background',at:Date.now()};const u=await getUser(me);if(u){u.presence_state='background';u.last_seen=Date.now();await saveUser(u)}return send(res,200,{ok:true})}
-  if(url==='/delete-account'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});u.account_status='deleted';u.avail='off';u.fcm_token='';await saveUser(u);await logActivity(me,'delete','Account deleted by user');return send(res,200,{ok:true})}
+  if(url==='/delete-account'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});u.account_status='delete_requested';u.avail='off';await saveUser(u);await logActivity(me,'delete_request','Delete request sent by user');return send(res,200,{ok:true,delete_requested:true})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls'].includes(d.state)?d.state:'inapp';const at=Date.now();
@@ -371,7 +373,7 @@ const server=http.createServer((req,res)=>{
     else{db.users.forEach(x=>{if(x.id!==me&&x.fcm_token===t)x.fcm_token=''});u.fcm_token=t}
     return send(res,200,{ok:true})}
   if(url==='/users'&&me){const meU=await getUser(me);let users=await allUsers();
-    users=users.filter(u=>u.id!==me&&u.account_status!=='suspended'&&u.account_status!=='deleted');
+    users=users.filter(u=>u.id!==me&&u.account_status!=='suspended'&&u.account_status!=='deleted'&&u.account_status!=='delete_requested');
     // opposite gender first (home feed), then others
     users.sort((a,b)=>((b.gender!==meU.gender)-(a.gender!==meU.gender))||(b.at-a.at));
     const top=users.slice(0,50),out=[];for(const x of top)out.push(pub(x,false,await presenceForViewer(x,me)));
@@ -416,8 +418,11 @@ const server=http.createServer((req,res)=>{
     const out=[];for(const id of ids){const u=await getUser(id);if(u)out.push(pub(u,false,await presenceForViewer(u,me)))}return send(res,200,{blocks:out})}
   if(url==='/unblock'&&me){if(pg)await q('DELETE FROM soul_blocks WHERE a=$1 AND b=$2',[me,d.to]);else db.blocks=db.blocks.filter(b=>!(b.a===me&&b.b===d.to));return send(res,200,{ok:true})}
   if(url==='/notifs'&&me){
-    let list=pg?await q('SELECT * FROM soul_notifs WHERE user_id=$1 ORDER BY at DESC LIMIT 30',[me])
-      :db.notifs.filter(n=>n.user_id===me).reverse().slice(0,30);
+    const _cut=Date.now()-8*3600000;
+    if(pg)await q('DELETE FROM soul_notifs WHERE at<$1',[_cut]);
+    else db.notifs=db.notifs.filter(n=>Number(n.at||0)>_cut);
+    let list=pg?await q('SELECT * FROM soul_notifs WHERE user_id=$1 AND at>$2 ORDER BY at DESC LIMIT 30',[me,_cut])
+      :db.notifs.filter(n=>n.user_id===me&&Number(n.at||0)>_cut).reverse().slice(0,30);
     return send(res,200,{notifs:list})}
   if(url==='/calllogs'&&me){
     let list=pg?await q('SELECT * FROM soul_calllogs WHERE a=$1 OR b=$1 ORDER BY at DESC LIMIT 30',[me])
@@ -685,7 +690,8 @@ const server=http.createServer((req,res)=>{
   if(url==='/admin/account'){
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
-    if(d.action==='delete'){await hardDeleteUser(u.id);return send(res,200,{ok:true,deleted:true})}
+    if(d.action==='delete'||d.action==='approve-delete'){await hardDeleteUser(u.id);return send(res,200,{ok:true,deleted:true})}
+    else if(d.action==='reject-delete'){u.account_status='active';await saveUser(u);await notify(u.id,'Your delete request was rejected by Admin. Your account is active.');return send(res,200,{ok:true,account_status:'active'})}
     else if(d.action==='restore'){u.account_status='active';
       if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id);
       await notify(u.id,'Your Souls account has been restored. Welcome back!')}
@@ -725,6 +731,7 @@ const server=http.createServer((req,res)=>{
       male:users.filter(u=>u.gender==='Male').length,
       female:users.filter(u=>u.gender==='Female').length},
       pending:users.filter(u=>u.verify_status==='pending').length,
+      delete_requests:users.filter(u=>u.account_status==='delete_requested').map(u=>({id:u.id,name:u.name,phone:u.phone,email:u.email,gender:u.gender,joined:Number(u.at||0),last_seen:presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)})),
       reports:await (async()=>{let rows=pg?await q('SELECT * FROM soul_reports ORDER BY at DESC LIMIT 200'): [...db.reports].sort((a,b)=>b.at-a.at);
         const byId={};users.forEach(u=>byId[u.id]=u.name);
         const groups={};rows.forEach(r=>{if(!groups[r.about])groups[r.about]={about:r.about,name:byId[r.about]||r.about,reporters:new Set(),reasons:[],latest:0};
@@ -762,12 +769,13 @@ function load(){out.innerHTML='Loading...';fetch('/admin/data',{headers:{'x-admi
 function stat(label,val,dark){return '<div class="stat'+(dark?' dark':'')+'">'+label+'<b>'+val+'</b></div>'}
 function render(){var d=D;
 out.innerHTML='<p>● PostgreSQL connected · '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+'</p>'
-+'<div class=stats>'+stat('Pending reports',(d.reports||[]).length,1)+stat('Accounts',d.counts.users)+stat('Revenue Rs.',d.counts.revenue)+stat('Online now',d.counts.online||0)+stat('Today logins',d.counts.today_logins||0)+stat('Today logouts',d.counts.today_logouts||0)+stat('New today',d.counts.today_registers||0)+stat('Purchases today',d.counts.today_purchases||0)+'</div>'
-+'<div class=tabs><button class=on onclick="tab(this,this.dataset.tab)" data-tab="accounts">Accounts</button><button onclick="tab(this,this.dataset.tab)" data-tab="activity">Activity</button><button onclick="tab(this,this.dataset.tab)" data-tab="revenue">Revenue</button><button onclick="tab(this,this.dataset.tab)" data-tab="reports">Reports ('+(d.reports||[]).length+')</button></div>'
++'<div class=stats>'+stat('Pending reports',(d.reports||[]).length,1)+stat('Delete requests',(d.delete_requests||[]).length)+stat('Accounts',d.counts.users)+stat('Revenue Rs.',d.counts.revenue)+stat('Online now',d.counts.online||0)+stat('Today logins',d.counts.today_logins||0)+stat('Today logouts',d.counts.today_logouts||0)+stat('New today',d.counts.today_registers||0)+stat('Purchases today',d.counts.today_purchases||0)+'</div>'
++'<div class=tabs><button class=on onclick="tab(this,this.dataset.tab)" data-tab="accounts">Accounts</button><button onclick="tab(this,this.dataset.tab)" data-tab="activity">Activity</button><button onclick="tab(this,this.dataset.tab)" data-tab="revenue">Revenue</button><button onclick="tab(this,this.dataset.tab)" data-tab="reports">Reports ('+(d.reports||[]).length+')</button><button onclick="tab(this,this.dataset.tab)" data-tab="deletes">Delete Requests ('+(d.delete_requests||[]).length+')</button></div>'
 +'<section id=tab-accounts><h2>Accounts</h2><input id=q placeholder="Search by name, phone or ID" style="width:100%" oninput="renderUsers()">'
 +'<div class=bar style="margin:12px 0"><label><input type=checkbox onchange="toggleAll(this.checked)"> Select All</label><span id=selCount>0 selected</span><button class=red onclick="bulk(this.dataset.action)" data-action="delete">Delete Selected</button><button class=green onclick="bulk(this.dataset.action)" data-action="restore">Restore Selected</button></div><div id=users></div></section>'
-+'<section id=tab-activity style="display:none"><h2>Recent Activity</h2>'+((d.activity||[]).length?d.activity.slice(0,80).map(function(a){var icon=a.type==='login'?'🟢 Login':a.type==='logout'?'🔴 Logout':a.type==='register'?'🆕 New User':a.type==='purchase'?'💎 Purchase':a.type;return '<div class=row><div><b>'+icon+'</b> — '+esc(a.name)+' ('+esc(a.gender)+')<div class=small>'+esc(a.detail)+' · '+fmt(a.at)+'</div></div></div>'}).join(''):'<p>No activity yet.</p>')+'</section>'
++'<section id=tab-activity style="display:none"><h2>Recent Activity</h2>'+((d.activity||[]).length?d.activity.slice(0,80).map(function(a){var icon=a.type==='login'?'🟢 Login':a.type==='logout'?'🔴 Logout':a.type==='register'?'🆕 New User':a.type==='purchase'?'💎 Purchase':a.type==='delete_request'?'🗑️ Delete Request':a.type;return '<div class=row><div><b>'+icon+'</b> — '+esc(a.name)+' ('+esc(a.gender)+')<div class=small>'+esc(a.detail)+' · '+fmt(a.at)+'</div></div></div>'}).join(''):'<p>No activity yet.</p>')+'</section>'
 +'<section id=tab-revenue style="display:none"><h2>Premium / Hearts Purchases</h2>'+((d.purchases||[]).length?d.purchases.map(function(t){return '<div class=row><div><b>'+esc(t.name)+'</b><div class=small>'+fmt(t.at)+'</div></div><b>Rs.'+t.rupees+' · '+t.coins+' Hearts</b></div>'}).join(''):'<p>No purchases yet.</p>')+'</section>'
++'<section id=tab-deletes style="display:none"><h2>Delete Requests</h2>'+((d.delete_requests||[]).length?d.delete_requests.map(function(u){return '<div class=row><div><b>'+esc(u.name)+'</b> — '+esc(u.gender)+'<div class=small>'+esc(u.phone)+' · '+esc(u.email||'')+' · Joined '+fmt(u.joined)+' · Last seen '+fmt(u.last_seen)+'</div></div><div><button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="approve-delete">Approve Delete</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="reject-delete">Reject</button></div></div>'}).join(''):'<p>No delete requests.</p>')+'</section>'
 +'<section id=tab-reports style="display:none"><h2>Report Review</h2>'+((d.reports||[]).length?d.reports.map(function(r){return '<div class=row><div><b>'+esc(r.name)+'</b> — '+r.count+' unique reports<div class=small>'+r.reasons.map(function(x){return '• '+esc(x.from)+': '+esc(x.reason)}).join('<br>')+'</div></div><div><button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete">Delete</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore">Restore</button></div></div>'}).join(''):'<p>No reports.</p>')+'</section>';
 renderUsers()}
 function renderUsers(){var q=(document.getElementById('q').value||'').toLowerCase();
@@ -777,7 +785,7 @@ return '<div class=row><div><label><input type=checkbox class=user-check value="
 +'<div class=small>'+esc(u.presence||'offline')+' · '+u.coins+' Hearts · Rs.'+u.earn+' earned · '+esc(u.account_status||'active')+'</div>'
 +'<div class=small>'+esc(u.phone)+' · '+esc(u.email||'')+' · Joined '+fmt(u.joined)+' · Last seen '+fmt(u.last_seen)+'</div></div>'
 +'<div><button class=gold onclick="addHearts(this.dataset.id)" data-id="'+u.id+'">Add Hearts</button> <button class=soft onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="suspend">Suspend</button> <button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="delete">Delete account</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="restore">Restore</button></div></div>'}).join('')||'<p>No accounts found.</p>';selUpdate()}
-function tab(btn,name){document.querySelectorAll('.tabs button').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');['accounts','activity','revenue','reports'].forEach(function(n){document.getElementById('tab-'+n).style.display=n===name?'':'none'})}
+function tab(btn,name){document.querySelectorAll('.tabs button').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');['accounts','activity','revenue','reports','deletes'].forEach(function(n){document.getElementById('tab-'+n).style.display=n===name?'':'none'})}
 function selUpdate(){var e=document.getElementById('selCount');if(e)e.textContent=document.querySelectorAll('.user-check:checked').length+' selected'}
 function toggleAll(v){document.querySelectorAll('.user-check').forEach(function(c){c.checked=v});selUpdate()}
 function bulk(action){var ids=[].map.call(document.querySelectorAll('.user-check:checked'),function(c){return c.value});if(!ids.length){alert('Select users first');return}if(!confirm(action+' '+ids.length+' selected accounts?'))return;fetch('/admin/accounts',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({ids:ids,action:action})}).then(r=>r.json()).then(function(d){alert('Done: '+(d.done||0)+' accounts');load()})}

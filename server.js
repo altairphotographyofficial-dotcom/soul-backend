@@ -22,9 +22,9 @@ function presenceOfUser(u){if(!u)return'offline';
  if(isBusyUser(u))return'busy';
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
  const fresh=at&&Date.now()-at<=50000&&st&&st!=='background';
- if(!fresh)return'offline'; /* net off / app veliya / heartbeat stale = red */
- if(st==='chat'||st==='souls'||st==='live'||isLiveAvail(u))return'available'; /* green */
- return'away'} /* app open, Live illa = yellow */
+ if(fresh)return'available'; /* app ulla = green */
+ if(u.fcm_token)return'away'; /* net on, app veliya = yellow */
+ return'offline'} /* net off / logout = red */
 function presenceStateOf(u){if(!u)return'';const m=presenceMem[u.id];return m?m.state:(u.presence_state||'')}
 function needsFcm(u){if(!u||!u.fcm_token)return false;const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=presenceStateOf(u);return st==='background'||!at||Date.now()-at>50000||!isOnline(u.id)}
 function canRingOutside(u){return !!(u&&u.fcm_token&&!isBusyUser(u)&&u.account_status!=='suspended'&&u.account_status!=='deleted')}

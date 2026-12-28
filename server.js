@@ -82,6 +82,9 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS google_sub TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS city TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_count INT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_value INT;
+ UPDATE soul_users u SET gift_count=COALESCE((SELECT COUNT(*) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift_earning'),0),gift_value=COALESCE((SELECT ROUND(SUM(t.rupees)*30) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift_earning'),0) WHERE u.gift_count IS NULL;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_activity(id TEXT PRIMARY KEY,user_id TEXT,type TEXT,detail TEXT,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0)`)}
@@ -118,7 +121,7 @@ async function allVerifications(){try{if(pg){await q('CREATE TABLE IF NOT EXISTS
  return [...db.verifications].sort((a,b)=>b.at-a.at)}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
 function cleanCity(v){return String(v||'').trim().replace(/\s+/g,' ').slice(0,40)}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
@@ -692,6 +695,8 @@ const server=http.createServer((req,res)=>{
     if(!stock){if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(rows[0].coins)}
       else{if(Number(u.coins||0)<price)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(u.coins)-price}}
     const earnAmt=Number((price/30).toFixed(2)); /* gift: female 1/3, 10 Hearts = Rs.1 */to.earn=Number(to.earn||0)+earnAmt;await saveUser(to);
+    to.gift_count=Number(to.gift_count||0)+1;to.gift_value=Number(to.gift_value||0)+price;
+    if(pg)await q('UPDATE soul_users SET gift_count=COALESCE(gift_count,0)+1,gift_value=COALESCE(gift_value,0)+$1 WHERE id=$2',[price,to.id]);
     const t={id:Date.now()+'g'+Math.random().toString(36).slice(2,6),user_id:me,kind:'gift',coins:stock?0:-price,rupees:price*0.5,note:foodId,at:Date.now()};
     const et={id:t.id+'e',user_id:to.id,kind:'gift_earning',coins:0,rupees:earnAmt,note:foodId,at:Date.now()};
     if(pg){await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at])}

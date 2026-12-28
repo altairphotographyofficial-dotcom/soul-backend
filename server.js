@@ -4,7 +4,7 @@ let pg=null;
 if(process.env.DATABASE_URL){const {Pool}=require('pg');
  pg=new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false}})}
 async function q(sql,p){return (await pg.query(sql,p)).rows}
-let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[],reports:[],activity:[]};
+let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[],reports:[],activity:[],verifications:[]};
 const clients={},waiting={audio:[],video:[]},waitingAt={},calls={},pendingCalls={},presenceMem={};
 function hash(p){return crypto.scryptSync(p,'soul-salt',32).toString('hex')}
 function hashNew(p){const salt=crypto.randomBytes(16).toString('hex');return 's2$'+salt+'$'+crypto.scryptSync(String(p||''),salt,32).toString('hex')}
@@ -82,11 +82,11 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS google_sub TEXT;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT);
- CREATE TABLE IF NOT EXISTS soul_activity(id TEXT PRIMARY KEY,user_id TEXT,type TEXT,detail TEXT,at BIGINT)`);
- await q("UPDATE soul_users SET verify_status='approved' WHERE verify_status='pending'")}
+ CREATE TABLE IF NOT EXISTS soul_activity(id TEXT PRIMARY KEY,user_id TEXT,type TEXT,detail TEXT,at BIGINT);
+ CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0)`)}
 init().catch(e=>console.log('db init',e.message));
 async function logActivity(userId,type,detail){try{const a={id:Date.now()+''+Math.random().toString(36).slice(2,8),user_id:String(userId),type,detail:String(detail||''),at:Date.now()};if(pg)await q('INSERT INTO soul_activity VALUES($1,$2,$3,$4,$5)',[a.id,a.user_id,a.type,a.detail,a.at]);else db.activity.push(a)}catch(e){}}
-async function hardDeleteUser(id){if(pg){await q('DELETE FROM soul_reports WHERE about=$1 OR from_id=$1',[id]);await q('DELETE FROM soul_friends WHERE a=$1 OR b=$1',[id]);await q('DELETE FROM soul_blocks WHERE a=$1 OR b=$1',[id]);await q('DELETE FROM soul_notifs WHERE user_id=$1',[id]);await q('DELETE FROM soul_users WHERE id=$1',[id])}else{db.users=db.users.filter(u=>u.id!==id);db.reports=db.reports.filter(r=>r.about!==id&&r.from_id!==id);db.friends=db.friends.filter(f=>f.a!==id&&f.b!==id)}}
+async function hardDeleteUser(id){if(pg){await q('DELETE FROM soul_reports WHERE about=$1 OR from_id=$1',[id]);await q('DELETE FROM soul_friends WHERE a=$1 OR b=$1',[id]);await q('DELETE FROM soul_blocks WHERE a=$1 OR b=$1',[id]);await q('DELETE FROM soul_notifs WHERE user_id=$1',[id]);try{await q('DELETE FROM soul_verifications WHERE user_id=$1',[id])}catch(e){}await q('DELETE FROM soul_users WHERE id=$1',[id])}else{db.users=db.users.filter(u=>u.id!==id);db.verifications=db.verifications.filter(v=>v.user_id!==id);db.reports=db.reports.filter(r=>r.about!==id&&r.from_id!==id);db.friends=db.friends.filter(f=>f.a!==id&&f.b!==id)}}
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
@@ -94,8 +94,29 @@ async function saveUser(u){if(pg)await q(
  [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||''])}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===14&&d.startsWith('0091'))d=d.slice(4);else if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
+/* Verification: auto (video frame + selfie + >=5 sec) -> approved badge.
+   Incomplete/fail -> pending, photos admin dashboard-la mattum (admin key).
+   Public URL kedayaadhu; media DB-la compressed data URL, size limit oda. */
+function cleanVerifyImage(v){v=String(v||'');if(v.length>420000)return '';return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v)?v:''}
+function verificationDecision(input,legacyVerified){const v=(input&&typeof input==='object')?input:{};
+ const selfie=cleanVerifyImage(v.selfie),frame=cleanVerifyImage(v.frame);
+ const seconds=Math.max(0,Math.min(60,parseInt(v.seconds,10)||0));
+ const lang=String(v.lang||'').slice(0,40);
+ if(selfie&&frame&&seconds>=5&&v.auto!==false)return{status:'approved',selfie,frame,seconds,lang,reason:'auto: voice video + selfie complete'};
+ if(selfie||frame)return{status:'pending',selfie,frame,seconds,lang,reason:String(v.reason||'auto verification incomplete').slice(0,120)};
+ if(legacyVerified===true)return{status:'approved',selfie:'',frame:'',seconds,lang,reason:'legacy app verification'};
+ return{status:'pending',selfie:'',frame:'',seconds,lang,reason:String(v.reason||'verification photos not received').slice(0,120)}}
+async function saveVerification(u,ver){if(!ver||(!ver.selfie&&!ver.frame&&ver.status==='approved'))return null;
+ const r={id:Date.now()+'v'+Math.random().toString(36).slice(2,8),user_id:String(u.id),selfie:ver.selfie||'',frame:ver.frame||'',status:ver.status,reason:ver.reason||'',seconds:ver.seconds||0,lang:ver.lang||u.lang||'',at:Date.now(),reviewed_at:0};
+ try{if(pg){await q('CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0)');
+  await q('INSERT INTO soul_verifications VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[r.id,r.user_id,r.selfie,r.frame,r.status,r.reason,r.seconds,r.lang,r.at,0])}
+ else db.verifications.push(r)}catch(e){console.log('verification save failed')}
+ return r}
+async function allVerifications(){try{if(pg){await q('CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0)');
+ return await q('SELECT * FROM soul_verifications ORDER BY at DESC LIMIT 200')}}catch(e){}
+ return [...db.verifications].sort((a,b)=>b.at-a.at)}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
@@ -221,7 +242,7 @@ const server=http.createServer((req,res)=>{
   let d={};try{d=JSON.parse(body||'{}')}catch(e){}
   const url=req.url.split('?')[0],me=auth(req);
   try{
-  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout','/delete-account'];
+  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout','/delete-account','/verification/submit'];
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(url==='/terms'||url==='/privacy'||url==='/refund'){const t=url==='/terms'?'Terms & Conditions':url==='/refund'?'Refund Policy':'Privacy Policy';res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:Georgia,serif;background:#fff8f0;color:#2b1a1e;padding:24px;line-height:1.7"><h1 style="color:#9f1239">Souls '+t+'</h1><p>Souls helps adults connect through audio calls, video calls, chat, Soul Match and Soul Bond. Users must be 18 or older, speak with respect, and must not abuse, record calls, create fake profiles or ask for personal details. Hearts are used for calls and used Hearts are non-refundable. Female and transgender creators earn from calls. We collect name, mobile, email, date of birth and gender to run the app safely. We never sell personal data. You may edit your profile, block users and request account deletion. For help, contact Help & Support.</p></body>')}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
@@ -259,11 +280,12 @@ const server=http.createServer((req,res)=>{
     u={id:Date.now()+'',name:prof.name,phone:prof.phone,email:g.email,google_sub:g.sub,
      pass:hashNew(crypto.randomBytes(24).toString('hex')),gender:prof.gender,lang:String(prof.lang||'Tamil').slice(0,40),bio:'',photo:_avOk(prof.photo)?prof.photo:(_avOk(prof.avatar)?prof.avatar:''),interests:'',age:prof.age,
      dob:prof.dob||((new Date().getFullYear()-prof.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,
-     avatar:_avOk(prof.avatar)?prof.avatar:'',verify_status:'approved',voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};
+     avatar:_avOk(prof.avatar)?prof.avatar:'',verify_status:verificationDecision(prof.verification,prof.verified).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};
     u.invite_code=makeInviteCode(u);
     if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,google_sub) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)',
       [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age,u.google_sub]);
     else db.users.push(u);
+    await saveVerification(u,verificationDecision(prof.verification,prof.verified));
     await logActivity(u.id,'register','Google sign up');
     return send(res,200,{token:token(u),user:pub(u,true,null,true),google:true})}
   if(url==='/auth/check'){
@@ -284,10 +306,11 @@ const server=http.createServer((req,res)=>{
     if(_emailOwner)return send(res,409,{error:'This email is already registered. Use a different email or log in.',existing:true,existing_field:'email'});
     const u={id:Date.now()+'',name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
      pass:hashNew(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',bio:'',photo:d.photo||'',
-     interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:'approved',voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
+     interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:verificationDecision(d.verification,d.verified).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
     if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)',
       [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age]);
     else db.users.push(u);
+    await saveVerification(u,verificationDecision(d.verification,d.verified));
     const invCode=String(d.invite_code||'').trim().toUpperCase();
     if(invCode){const inviter=users.find(x=>(x.invite_code||makeInviteCode(x))===invCode);
       if(inviter&&inviter.id!==u.id){u.invited_by=inviter.id;await saveUser(u);
@@ -644,6 +667,11 @@ const server=http.createServer((req,res)=>{
       await notify(target.id,'Your Souls account has been suspended after multiple reports. Please contact Help & Support.')}
     return send(res,200,{ok:true,already,report_count:count,suspended:suspended||target.account_status==='suspended'})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true,null,true)})}
+  if(url==='/verification/submit'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
+    const ver=verificationDecision(d.verification||d,false);
+    u.verify_status=ver.status;await saveUser(u);await saveVerification(u,ver);
+    await logActivity(u.id,'verification',ver.status==='approved'?'Auto verified':'Verification sent to Admin');
+    return send(res,200,{ok:true,verify_status:u.verify_status,verified:u.verify_status==='approved',user:pub(u,true,null,true)})}
   if(url==='/admin/google-config'){
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     if(req.method!=='POST')return send(res,405,{error:'POST only'});
@@ -680,7 +708,10 @@ const server=http.createServer((req,res)=>{
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
     u.verify_status=d.action==='approve'?'approved':'rejected';await saveUser(u);
-    await notify(u.id,u.verify_status==='approved'?'Souls account approved!':'Souls verification rejected');
+    try{if(pg)await q('UPDATE soul_verifications SET status=$1,reviewed_at=$2 WHERE user_id=$3 AND status=$4',[u.verify_status,Date.now(),u.id,'pending']);
+     else db.verifications.forEach(v=>{if(v.user_id===u.id&&v.status==='pending'){v.status=u.verify_status;v.reviewed_at=Date.now()}})}catch(e){}
+    await logActivity(u.id,'verification','Admin '+u.verify_status);
+    await notify(u.id,u.verify_status==='approved'?'✓ You are now Verified on Souls!':'Souls verification was not approved. Please try verification again from Profile.');
     return send(res,200,{ok:true,verify_status:u.verify_status})}
   if(url==='/admin/account'){
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
@@ -726,6 +757,12 @@ const server=http.createServer((req,res)=>{
       male:users.filter(u=>u.gender==='Male').length,
       female:users.filter(u=>u.gender==='Female').length},
       pending:users.filter(u=>u.verify_status==='pending').length,
+      verifications:await (async()=>{const rows=await allVerifications();const byId={};users.forEach(u=>byId[u.id]=u);
+        const seen={};const out=[];
+        for(const r of rows){if(seen[r.user_id])continue;seen[r.user_id]=1;const u=byId[r.user_id]||{};
+         out.push({id:r.id,user_id:r.user_id,name:u.name||r.user_id,phone:u.phone||'',email:u.email||'',gender:u.gender||'',lang:r.lang||u.lang||'',age:u.id?ageOfUser(u):0,selfie:r.selfie||'',frame:r.frame||'',status:u.verify_status||r.status,record_status:r.status,reason:r.reason||'',seconds:Number(r.seconds||0),at:Number(r.at||0),joined:Number(u.at||0)})}
+        users.filter(u=>u.verify_status==='pending'&&!seen[u.id]).forEach(u=>out.push({id:'',user_id:u.id,name:u.name,phone:u.phone,email:u.email||'',gender:u.gender,lang:u.lang||'',age:ageOfUser(u),selfie:'',frame:'',status:'pending',record_status:'pending',reason:'verification photos not received',seconds:0,at:Number(u.at||0),joined:Number(u.at||0)}));
+        return out.sort((a,b)=>((a.status==='pending'?0:1)-(b.status==='pending'?0:1))||b.at-a.at).slice(0,100)})(),
       delete_requests:users.filter(u=>u.account_status==='delete_requested').map(u=>({id:u.id,name:u.name,phone:u.phone,email:u.email,gender:u.gender,joined:Number(u.at||0),last_seen:presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)})),
       reports:await (async()=>{let rows=pg?await q('SELECT * FROM soul_reports ORDER BY at DESC LIMIT 200'): [...db.reports].sort((a,b)=>b.at-a.at);
         const byId={};users.forEach(u=>byId[u.id]=u.name);
@@ -764,13 +801,14 @@ function load(){out.innerHTML='Loading...';fetch('/admin/data',{headers:{'x-admi
 function stat(label,val,dark){return '<div class="stat'+(dark?' dark':'')+'">'+label+'<b>'+val+'</b></div>'}
 function render(){var d=D;
 out.innerHTML='<p>● PostgreSQL connected · '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+'</p>'
-+'<div class=stats>'+stat('Pending reports',(d.reports||[]).length,1)+stat('Delete requests',(d.delete_requests||[]).length)+stat('Accounts',d.counts.users)+stat('Revenue Rs.',d.counts.revenue)+stat('Online now',d.counts.online||0)+stat('Today logins',d.counts.today_logins||0)+stat('Today logouts',d.counts.today_logouts||0)+stat('New today',d.counts.today_registers||0)+stat('Purchases today',d.counts.today_purchases||0)+'</div>'
-+'<div class=tabs><button class=on onclick="tab(this,this.dataset.tab)" data-tab="accounts">Accounts</button><button onclick="tab(this,this.dataset.tab)" data-tab="activity">Activity</button><button onclick="tab(this,this.dataset.tab)" data-tab="revenue">Revenue</button><button onclick="tab(this,this.dataset.tab)" data-tab="reports">Reports ('+(d.reports||[]).length+')</button><button onclick="tab(this,this.dataset.tab)" data-tab="deletes">Delete Requests ('+(d.delete_requests||[]).length+')</button></div>'
++'<div class=stats>'+stat('Pending reports',(d.reports||[]).length,1)+stat('Verification pending',(d.verifications||[]).filter(function(v){return v.status==='pending'}).length)+stat('Delete requests',(d.delete_requests||[]).length)+stat('Accounts',d.counts.users)+stat('Revenue Rs.',d.counts.revenue)+stat('Online now',d.counts.online||0)+stat('Today logins',d.counts.today_logins||0)+stat('Today logouts',d.counts.today_logouts||0)+stat('New today',d.counts.today_registers||0)+stat('Purchases today',d.counts.today_purchases||0)+'</div>'
++'<div class=tabs><button class=on onclick="tab(this,this.dataset.tab)" data-tab="accounts">Accounts</button><button onclick="tab(this,this.dataset.tab)" data-tab="activity">Activity</button><button onclick="tab(this,this.dataset.tab)" data-tab="revenue">Revenue</button><button onclick="tab(this,this.dataset.tab)" data-tab="reports">Reports ('+(d.reports||[]).length+')</button><button onclick="tab(this,this.dataset.tab)" data-tab="deletes">Delete Requests ('+(d.delete_requests||[]).length+')</button><button onclick="tab(this,this.dataset.tab)" data-tab="verify">Verification ('+(d.verifications||[]).filter(function(v){return v.status==='pending'}).length+' pending)</button></div>'
 +'<section id=tab-accounts><h2>Accounts</h2><input id=q placeholder="Search by name, phone or ID" style="width:100%" oninput="renderUsers()">'
 +'<div class=bar style="margin:12px 0"><label><input type=checkbox onchange="toggleAll(this.checked)"> Select All</label><span id=selCount>0 selected</span><button class=red onclick="bulk(this.dataset.action)" data-action="delete">Delete Selected</button><button class=green onclick="bulk(this.dataset.action)" data-action="restore">Restore Selected</button></div><div id=users></div></section>'
 +'<section id=tab-activity style="display:none"><h2>Recent Activity</h2>'+((d.activity||[]).length?d.activity.slice(0,80).map(function(a){var icon=a.type==='login'?'🟢 Login':a.type==='logout'?'🔴 Logout':a.type==='register'?'🆕 New User':a.type==='purchase'?'💎 Purchase':a.type==='delete_request'?'🗑️ Delete Request':a.type;return '<div class=row><div><b>'+icon+'</b> — '+esc(a.name)+' ('+esc(a.gender)+')<div class=small>'+esc(a.detail)+' · '+fmt(a.at)+'</div></div></div>'}).join(''):'<p>No activity yet.</p>')+'</section>'
 +'<section id=tab-revenue style="display:none"><h2>Premium / Hearts Purchases</h2>'+((d.purchases||[]).length?d.purchases.map(function(t){return '<div class=row><div><b>'+esc(t.name)+'</b><div class=small>'+fmt(t.at)+'</div></div><b>Rs.'+t.rupees+' · '+t.coins+' Hearts</b></div>'}).join(''):'<p>No purchases yet.</p>')+'</section>'
 +'<section id=tab-deletes style="display:none"><h2>Delete Requests</h2>'+((d.delete_requests||[]).length?d.delete_requests.map(function(u){return '<div class=row><div><b>'+esc(u.name)+'</b> — '+esc(u.gender)+'<div class=small>'+esc(u.phone)+' · '+esc(u.email||'')+' · Joined '+fmt(u.joined)+' · Last seen '+fmt(u.last_seen)+'</div></div><div><button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="approve-delete">Approve Delete</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="reject-delete">Reject</button></div></div>'}).join(''):'<p>No delete requests.</p>')+'</section>'
++'<section id=tab-verify style="display:none"><h2>Verification Review</h2><p class=small>Auto verify aagala-na photos inga varum. Photo paathu Approve / Reject pannunga. Approve-na Verified badge varum.</p>'+((d.verifications||[]).length?d.verifications.map(function(v){return '<div class=row><div><b>'+esc(v.name)+'</b> — '+esc(v.gender)+' · Age '+v.age+' · '+esc(v.lang)+'<div class=small>'+esc(v.phone)+' · '+esc(v.email||'')+' · '+esc(v.status)+' · '+esc(v.reason)+' · Video '+v.seconds+' sec · '+fmt(v.at)+'</div><div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">'+(v.selfie?'<figure style="margin:0"><img src="'+v.selfie+'" style="width:150px;height:150px;object-fit:cover;border-radius:16px"><figcaption class=small>Selfie</figcaption></figure>':'<span class=small>No selfie</span>')+(v.frame?'<figure style="margin:0"><img src="'+v.frame+'" style="width:150px;height:150px;object-fit:cover;border-radius:16px"><figcaption class=small>Voice video frame</figcaption></figure>':'<span class=small>No video frame</span>')+'</div></div><div>'+(v.status==='pending'?'<button class=green onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="approve">Approve ✓</button> <button class=red onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="reject">Reject</button>':'<b>'+esc(v.status)+'</b>')+'</div></div>'}).join(''):'<p>No verification submissions yet.</p>')+'</section>'
 +'<section id=tab-reports style="display:none"><h2>Report Review</h2>'+((d.reports||[]).length?d.reports.map(function(r){return '<div class=row><div><b>'+esc(r.name)+'</b> — '+r.count+' unique reports<div class=small>'+r.reasons.map(function(x){return '• '+esc(x.from)+': '+esc(x.reason)}).join('<br>')+'</div></div><div><button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete">Delete</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore">Restore</button></div></div>'}).join(''):'<p>No reports.</p>')+'</section>';
 renderUsers()}
 function renderUsers(){var q=(document.getElementById('q').value||'').toLowerCase();
@@ -780,11 +818,12 @@ return '<div class=row><div><label><input type=checkbox class=user-check value="
 +'<div class=small>'+esc(u.presence||'offline')+' · '+u.coins+' Hearts · Rs.'+u.earn+' earned · '+esc(u.account_status||'active')+'</div>'
 +'<div class=small>'+esc(u.phone)+' · '+esc(u.email||'')+' · Joined '+fmt(u.joined)+' · Last seen '+fmt(u.last_seen)+'</div></div>'
 +'<div><button class=gold onclick="addHearts(this.dataset.id)" data-id="'+u.id+'">Add Hearts</button> <button class=soft onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="suspend">Suspend</button> <button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="delete">Delete account</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+u.id+'" data-action="restore">Restore</button></div></div>'}).join('')||'<p>No accounts found.</p>';selUpdate()}
-function tab(btn,name){document.querySelectorAll('.tabs button').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');['accounts','activity','revenue','reports','deletes'].forEach(function(n){document.getElementById('tab-'+n).style.display=n===name?'':'none'})}
+function tab(btn,name){document.querySelectorAll('.tabs button').forEach(function(b){b.classList.remove('on')});btn.classList.add('on');['accounts','activity','revenue','reports','deletes','verify'].forEach(function(n){document.getElementById('tab-'+n).style.display=n===name?'':'none'})}
 function selUpdate(){var e=document.getElementById('selCount');if(e)e.textContent=document.querySelectorAll('.user-check:checked').length+' selected'}
 function toggleAll(v){document.querySelectorAll('.user-check').forEach(function(c){c.checked=v});selUpdate()}
 function bulk(action){var ids=[].map.call(document.querySelectorAll('.user-check:checked'),function(c){return c.value});if(!ids.length){alert('Select users first');return}if(!confirm(action+' '+ids.length+' selected accounts?'))return;fetch('/admin/accounts',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({ids:ids,action:action})}).then(r=>r.json()).then(function(d){alert('Done: '+(d.done||0)+' accounts');load()})}
 function account(id,action){if(!confirm(action+' this account?'))return;fetch('/admin/account',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({id:id,action:action})}).then(r=>r.json()).then(()=>load())}
+function verifyUser(id,action){if(!confirm(action+' verification?'))return;fetch('/admin/verify',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({id:id,action:action})}).then(r=>r.json()).then(()=>load())}
 function addHearts(id){var n=prompt('How many Hearts to add?','100');if(!n)return;fetch('/admin/add-hearts',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({id:id,coins:Number(n)})}).then(r=>r.json()).then(function(d){alert(d.ok?'Hearts added. Balance: '+d.coins:'Error');load()})}
 </script></body>`)}
   send(res,404,{error:'not found'});

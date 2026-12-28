@@ -211,6 +211,76 @@ function availAllows(u,kind){const a=String((u&&u.avail)||'');
  if(!a)return true;
  return a==='audio/video'||a.includes(kind)}
 
+
+/* ---- Female call earnings: time-based rates (IST), photo rates + Rs.0.50 extra ----
+   Audio: 6am-8pm 1.50, 8pm-12am 1.70, 12am-3am 1.80, 3am-6am 1.90 /min
+   Video: 6am-8pm 6.50, 8pm-12am 7.70, 12am-3am 8.30, 3am-6am 8.90 /min
+   Male Hearts: Audio 1 min = Rs.1 = 10 Hearts, Video 1 min = Rs.6 = 60 Hearts.
+   Male first deduct at 15th second, then every minute (1:15, 2:15...);
+   cut before 15 sec = no deduct.
+   Female: first 30 sec no earning; 30 sec-1 min counts as first earning
+   minute, then every started minute earns. */
+function istHour(ts){return new Date(Number(ts||Date.now())+19800000).getUTCHours()}
+function earnRate(kind,ts){const h=istHour(ts);
+ if(kind==='video')return h>=20?7.70:(h<3?8.30:(h<6?8.90:6.50));
+ return h>=20?1.70:(h<3?1.80:(h<6?1.90:1.50))}
+function round2(n){return Math.round(Number(n||0)*100)/100}
+function chargedMins(answeredAt,endedAt){
+ const sec=(Number(endedAt||Date.now())-Number(answeredAt||0))/1000;
+ if(sec<15)return 0;
+ return 1+Math.floor((sec-15)/60)}
+function earningMins(answeredAt,endedAt){
+ const sec=(Number(endedAt||Date.now())-Number(answeredAt||0))/1000;
+ if(sec<30)return 0;
+ return Math.ceil(sec/60)}
+function payableEarnAmount(kind,answeredAt,endedAt){
+ const start=Number(answeredAt||0);
+ if(!start)return 0;
+ const mins=earningMins(start,endedAt);let total=0;
+ for(let i=0;i<mins;i++)total+=earnRate(kind,start+i*60000);
+ return round2(total)}
+async function insertTxn(t){if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t)}
+async function settleCallBilling(c,now){
+ now=Number(now||Date.now());
+ if(!c||!c.answered)return{due:0,earnDelta:0,earnTotal:0,mins:0};
+ const mins=chargedMins(c.answeredAt||c.started,now);
+ const perMin=c.kind==='video'?60:10,total=mins*perMin;
+ const due=Math.max(0,total-(c.charged||0));
+ const ua=await getUser(c.a),ub=await getUser(c.b);
+ const payer=ua&&ua.gender==='Male'?ua:(ub&&ub.gender==='Male'?ub:ua);
+ const creator=payer===ua?ub:ua;
+ if(due>0){
+  let payDue=due,coveredDelta=0;
+  if(payer&&payer.gender==='Male'&&c.kind==='video'&&Number(payer.free_video_mins||0)>0){
+   const freeMins=Math.min(Number(payer.free_video_mins),Math.ceil(due/perMin));
+   payDue=Math.max(0,due-freeMins*perMin);coveredDelta+=due-payDue;
+   payer.free_video_mins=Number(payer.free_video_mins)-freeMins}
+  if(payer&&payer.gender==='Male'){
+   const pay=Math.min(payDue,Math.max(0,Number(payer.coins||0)));
+   coveredDelta+=pay;payer.coins=Math.max(Number(payer.coins)-pay,0);await saveUser(payer)}
+  else coveredDelta=due;
+  c.covered=(c.covered||0)+coveredDelta;
+  await insertTxn({id:Date.now()+'c'+Math.random().toString(36).slice(2,7),user_id:payer?payer.id:c.a,kind:'call',coins:-due,rupees:round2(due*0.1),note:c.kind+' '+mins+'min',at:now});
+ }
+ c.charged=total;
+ /* Female earnings: gross payable x covered fraction (free video-um covered;
+    male Hearts pathala-na andha fraction mattum). Delta mattum credit —
+    charge timer + call end rendu-la-yum double credit varaadhu. */
+ let earnDelta=0,earnTotal=Number(c.earnPaid||0);
+ if(creator&&creator.gender!=='Male'){
+  const gross=payableEarnAmount(c.kind,c.answeredAt||c.started,now);
+  const frac=total>0?Math.min(1,Number(c.covered||0)/total):0;
+  earnTotal=round2(gross*frac);
+  earnDelta=Math.max(0,round2(earnTotal-Number(c.earnPaid||0)));
+  if(earnDelta>0){
+   creator.earn=round2(Number(creator.earn||0)+earnDelta);await saveUser(creator);
+   await insertTxn({id:Date.now()+'e'+Math.random().toString(36).slice(2,7),user_id:creator.id,kind:'earning',coins:0,rupees:earnDelta,note:c.kind+' '+earningMins(c.answeredAt||c.started,now)+'min',at:now});
+   c.earnPaid=earnTotal;
+  }
+ }
+ c.earnAmount=Number(c.earnPaid||0);
+ return{due,earnDelta,earnTotal:Number(c.earnPaid||0),mins,creator,payer}}
+
 /* ---- Google Sign-In: ID token Google kitta verify; web client ID env/DB config ---- */
 let _googleClientId='';
 async function googleWebClientId(){
@@ -449,13 +519,13 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{logs:list.map(c=>({...c,other_id:c.a===me?c.b:c.a,other_name:(byId[c.a===me?c.b:c.a]||{}).name||'Soul',other_photo:(byId[c.a===me?c.b:c.a]||{}).photo||'',
       missed:c.b===me&&c.status==='missed'}))})}
   if(url==='/wallet/recharge'&&me){
-    const packs={25:50,50:100,100:200,200:410,500:1050,1000:2200};
+    const packs={25:250,50:500,100:1000,200:2050,500:5250,1000:11000}; /* 10 Hearts = Rs.1, bonus packs apdiye */
     const coins=packs[d.rupees];if(!coins)return send(res,400,{error:'Invalid pack'});
     const u=await getUser(me);u.coins=Number(u.coins)+coins;await saveUser(u);
     const t={id:Date.now()+'',user_id:me,kind:'recharge',coins,rupees:d.rupees,note:'demo',at:Date.now()};
     if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,me,t.kind,coins,d.rupees,'demo',t.at]);
     else db.txns.push(t);
-    await logActivity(me,'purchase','Hearts pack Rs.'+d.rupees+' ('+coins+' Hearts)');
+    await logActivity(me,'purchase','Heart pack Rs.'+d.rupees+' ('+coins+' Hearts)');
     return send(res,200,{ok:true,coins:u.coins,demo:true})}
   if(url==='/wallet/txns'&&me){
     let list=pg?await q('SELECT * FROM soul_txns WHERE user_id=$1 ORDER BY at DESC LIMIT 50',[me])
@@ -466,10 +536,10 @@ const server=http.createServer((req,res)=>{
     if(u&&u.gender!=='Male')list=list.filter(t=>Number(t.rupees||0)>0&&Number(t.coins||0)>=0&&/earn|bonus|reward/i.test(String(t.kind||'')));
     return send(res,200,{txns:list})}
   if(url==='/call/find'&&me){
-    const kind=d.kind==='video'?'video':'audio',cost=kind==='video'?50:10;
+    const kind=d.kind==='video'?'video':'audio',cost=kind==='video'?60:10;
     const u=await getUser(me);
     // female souls earn, no coin check for female
-    if(u.gender==='Male'&&u.coins<cost&&!(kind==='video'&&Number(u.free_video_mins||0)>0))return send(res,402,{error:'Coins pathaadhu. Recharge pannunga 🪙'});
+    if(u.gender==='Male'&&u.coins<cost&&!(kind==='video'&&Number(u.free_video_mins||0)>0))return send(res,402,{error:'Hearts pathaadhu. Recharge pannunga ♥'});
     let peer=null;
     if(d.to){peer=d.to;
       if(peer===me)return send(res,400,{error:'Ungalukke call panna mudiyaadhu'});
@@ -520,38 +590,13 @@ const server=http.createServer((req,res)=>{
   if(url==='/call/charge'&&me){
     const c=calls[d.callId];if(!c)return send(res,404,{error:'call not found'});if(c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
     if(!c.answered){c.answered=true;c.answeredAt=c.answeredAt||Date.now()}
-    const mins=Math.max(1,Math.ceil((Date.now()-(c.answeredAt||c.started))/60000));
-    const perMin=c.kind==='video'?50:10,total=mins*perMin;
-    const due=total-c.charged;if(due<=0)return send(res,200,{ok:true,charged:0});
-    const ua=await getUser(c.a),ub=await getUser(c.b);
-    const payer=ua&&ua.gender==='Male'?ua:(ub&&ub.gender==='Male'?ub:ua);
-    const creator=payer===ua?ub:ua;
-    let payDue=due;
-    if(payer&&payer.gender==='Male'&&c.kind==='video'&&Number(payer.free_video_mins||0)>0){
-      const freeMins=Math.min(Number(payer.free_video_mins),Math.ceil(due/perMin));
-      payDue=Math.max(0,due-freeMins*perMin);payer.free_video_mins=Number(payer.free_video_mins)-freeMins}
-    let coveredHearts=due-payDue;if(payer&&payer.gender==='Male'){const _pay=Math.min(payDue,Math.max(0,Number(payer.coins||0)));coveredHearts+=_pay;payer.coins=Math.max(Number(payer.coins)-_pay,0);await saveUser(payer)}else coveredHearts=due;
-    if(creator){creator.earn=Number(creator.earn||0)+coveredHearts*0.05;await saveUser(creator)}
-    const t={id:Date.now()+'',user_id:payer?payer.id:c.a,kind:'call',coins:-due,rupees:due*0.5,note:c.kind+' '+mins+'min',at:Date.now()};
-    if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);
-    else db.txns.push(t);
-    if(creator&&due>0){
-      const et={id:Date.now()+'e',user_id:creator.id,kind:'earning',coins:0,rupees:Number((due*0.05).toFixed(2)),note:c.kind+' '+mins+'min',at:Date.now()};
-      if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at]);
-      else db.txns.push(et);
-    }
-    c.charged=total;c.covered=(c.covered||0)+coveredHearts;
-    const u=await getUser(me);return send(res,200,{ok:true,charged:due,coins:u.coins,earn:Number(u.earn||0),mins})}
+    const settled=await settleCallBilling(c);
+    const u=await getUser(me);return send(res,200,{ok:true,charged:settled.due,coins:u.coins,earn:Number(u.earn||0),mins:settled.mins,earn_amount:settled.earnTotal})}
   if(url==='/call/end'&&me){const c=calls[d.callId];
-    if(c&&c.answered){try{const _mins=Math.max(1,Math.ceil((Date.now()-(c.answeredAt||c.started))/60000)),_per=c.kind==='video'?50:10,_total=_mins*_per,_due=_total-(c.charged||0);
-      if(_due>0){const _ua=await getUser(c.a),_ub=await getUser(c.b);const _payer=_ua&&_ua.gender==='Male'?_ua:(_ub&&_ub.gender==='Male'?_ub:_ua);const _creator=_payer===_ua?_ub:_ua;let _payDue=_due,_covered=0;
-       if(_payer&&_payer.gender==='Male'&&c.kind==='video'&&Number(_payer.free_video_mins||0)>0){const _fm=Math.min(Number(_payer.free_video_mins),Math.ceil(_due/_per));_payDue=Math.max(0,_due-_fm*_per);_covered+=_due-_payDue;_payer.free_video_mins=Number(_payer.free_video_mins)-_fm}
-       if(_payer&&_payer.gender==='Male'){const _pay=Math.min(_payDue,Math.max(0,Number(_payer.coins||0)));_covered+=_pay;_payer.coins=Math.max(Number(_payer.coins)-_pay,0);await saveUser(_payer)}else _covered=_due;
-       if(_creator&&_covered>0){_creator.earn=Number(_creator.earn||0)+_covered*0.05;await saveUser(_creator)}
-       c.charged=_total;c.covered=(c.covered||0)+_covered}}catch(e){}}
+    if(c&&c.answered){try{await settleCallBilling(c)}catch(e){}}
     if(c){const log={id:Date.now()+'',a:c.a,b:c.b,kind:c.kind,
         status:c.answered?'completed':'missed',at:Date.now(),
-        hearts_deducted:c.answered?(c.charged||0):0,earn_amount:c.answered?Number(((c.covered||c.charged||0)*0.05).toFixed(2)):0};
+        hearts_deducted:c.answered?(c.charged||0):0,earn_amount:c.answered?Number(c.earnPaid||0):0};
       if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);
       else db.calllogs.push(log);
       if(!c.answered){const caller=await getUser(c.a);await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
@@ -598,7 +643,7 @@ const server=http.createServer((req,res)=>{
         coinsAfter=Number(rows[0].coins)}
       else{if(Number(sender0.coins||0)<2)return send(res,402,{error:'Not enough Hearts. Buy Hearts first'});
         sender0.coins=Number(sender0.coins)-2;coinsAfter=sender0.coins}
-      const t={id:Date.now()+'msg'+Math.random().toString(36).slice(2,7),user_id:me,kind:'message',coins:-2,rupees:1,note:'message',at:Date.now()};
+      const t={id:Date.now()+'msg'+Math.random().toString(36).slice(2,7),user_id:me,kind:'message',coins:-2,rupees:0.2,note:'message',at:Date.now()};
       try{if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t)}catch(e){}
     }
     const m={id:Date.now()+'',from_id:me,to_id:d.to,text:d.text,at:Date.now(),delivered_at:0,seen_at:0};
@@ -631,17 +676,17 @@ const server=http.createServer((req,res)=>{
     if(d.to==='__cravings_gift_box__'){const items=String(d.food||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
       if(!items.length||items.length>20||items.some(x=>!PRICES[x]))return send(res,400,{error:'Invalid Gift Box foods'});
       const total=items.reduce((a,x)=>a+PRICES[x],0);
-      if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[total,me]);if(!rows.length)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(rows[0].coins)}
-      else{if(Number(u.coins||0)<total)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(u.coins)-total}
+      if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[total,me]);if(!rows.length)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(rows[0].coins)}
+      else{if(Number(u.coins||0)<total)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(u.coins)-total}
       const t={id:Date.now()+'gb',user_id:me,kind:'gift_box',coins:-total,rupees:total*0.5,note:items.join(','),at:Date.now()};
       if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
       return send(res,200,{ok:true,coins:u.coins})}
     if(!PRICES[foodId])return send(res,400,{error:'Invalid gift'});
     const price=PRICES[foodId],stock=!!d.stock,to=await getUser(d.to);
     if(!to||String(d.to)===String(me)||to.gender==='Male')return send(res,404,{error:'Soul account illa'});
-    if(!stock){if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(rows[0].coins)}
-      else{if(Number(u.coins||0)<price)return send(res,402,{error:'Coins pathaadhu'});u.coins=Number(u.coins)-price}}
-    const earnAmt=Number((price/6).toFixed(2));to.earn=Number(to.earn||0)+earnAmt;await saveUser(to);
+    if(!stock){if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(rows[0].coins)}
+      else{if(Number(u.coins||0)<price)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(u.coins)-price}}
+    const earnAmt=Number((price/30).toFixed(2)); /* gift: female 1/3, 10 Hearts = Rs.1 */to.earn=Number(to.earn||0)+earnAmt;await saveUser(to);
     const t={id:Date.now()+'g'+Math.random().toString(36).slice(2,6),user_id:me,kind:'gift',coins:stock?0:-price,rupees:price*0.5,note:foodId,at:Date.now()};
     const et={id:t.id+'e',user_id:to.id,kind:'gift_earning',coins:0,rupees:earnAmt,note:foodId,at:Date.now()};
     if(pg){await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at])}

@@ -212,18 +212,18 @@ function availAllows(u,kind){const a=String((u&&u.avail)||'');
  return a==='audio/video'||a.includes(kind)}
 
 
-/* ---- Female call earnings: time-based rates (IST), photo rates + Rs.0.50 extra ----
-   Audio: 6am-8pm 1.50, 8pm-12am 1.70, 12am-3am 1.80, 3am-6am 1.90 /min
-   Video: 6am-8pm 6.50, 8pm-12am 7.70, 12am-3am 8.30, 3am-6am 8.90 /min
-   Male Hearts: Audio 1 min = Rs.1 = 10 Hearts, Video 1 min = Rs.6 = 60 Hearts.
+/* ---- Final call rates: Male Audio Rs.1 = 10 Hearts, Video Rs.6 = 60 Hearts/min.
+   Female earning paadhi (company 50% gross profit): Audio Rs.0.50, Video Rs.3.00/min.
    Male first deduct at 15th second, then every minute (1:15, 2:15...);
    cut before 15 sec = no deduct.
    Female: first 30 sec no earning; 30 sec-1 min counts as first earning
    minute, then every started minute earns. */
 function istHour(ts){return new Date(Number(ts||Date.now())+19800000).getUTCHours()}
-function earnRate(kind,ts){const h=istHour(ts);
- if(kind==='video')return h>=20?7.70:(h<3?8.30:(h<6?8.90:6.50));
- return h>=20?1.70:(h<3?1.80:(h<6?1.90:1.50))}
+function earnRate(kind,ts){return kind==='video'?3.00:0.50}
+function maleHeartsRate(kind,ts){return kind==='video'?60:10}
+function payableMaleHearts(kind,start,mins,fromMin){let total=0;
+ for(let i=Number(fromMin||0);i<Number(mins||0);i++)total+=maleHeartsRate(kind,Number(start||Date.now())+i*60000);
+ return total}
 function round2(n){return Math.round(Number(n||0)*100)/100}
 function chargedMins(answeredAt,endedAt){
  const sec=(Number(endedAt||Date.now())-Number(answeredAt||0))/1000;
@@ -244,7 +244,7 @@ async function settleCallBilling(c,now){
  now=Number(now||Date.now());
  if(!c||!c.answered)return{due:0,earnDelta:0,earnTotal:0,mins:0};
  const mins=chargedMins(c.answeredAt||c.started,now);
- const perMin=c.kind==='video'?60:10,total=mins*perMin;
+ const total=payableMaleHearts(c.kind,c.answeredAt||c.started,mins);
  const due=Math.max(0,total-(c.charged||0));
  const ua=await getUser(c.a),ub=await getUser(c.b);
  const payer=ua&&ua.gender==='Male'?ua:(ub&&ub.gender==='Male'?ub:ua);
@@ -252,8 +252,10 @@ async function settleCallBilling(c,now){
  if(due>0){
   let payDue=due,coveredDelta=0;
   if(payer&&payer.gender==='Male'&&c.kind==='video'&&Number(payer.free_video_mins||0)>0){
-   const freeMins=Math.min(Number(payer.free_video_mins),Math.ceil(due/perMin));
-   payDue=Math.max(0,due-freeMins*perMin);coveredDelta+=due-payDue;
+   const newMins=Math.max(0,mins-Number(c.chargedMins||0));
+   const freeMins=Math.min(Number(payer.free_video_mins),newMins);
+   const freeHearts=payableMaleHearts(c.kind,c.answeredAt||c.started,Number(c.chargedMins||0)+freeMins,Number(c.chargedMins||0));
+   payDue=Math.max(0,due-freeHearts);coveredDelta+=due-payDue;
    payer.free_video_mins=Number(payer.free_video_mins)-freeMins}
   if(payer&&payer.gender==='Male'){
    const pay=Math.min(payDue,Math.max(0,Number(payer.coins||0)));
@@ -262,7 +264,7 @@ async function settleCallBilling(c,now){
   c.covered=(c.covered||0)+coveredDelta;
   await insertTxn({id:Date.now()+'c'+Math.random().toString(36).slice(2,7),user_id:payer?payer.id:c.a,kind:'call',coins:-due,rupees:round2(due*0.1),note:c.kind+' '+mins+'min',at:now});
  }
- c.charged=total;
+ c.charged=total;c.chargedMins=mins;
  /* Female earnings: gross payable x covered fraction (free video-um covered;
     male Hearts pathala-na andha fraction mattum). Delta mattum credit —
     charge timer + call end rendu-la-yum double credit varaadhu. */
@@ -536,7 +538,7 @@ const server=http.createServer((req,res)=>{
     if(u&&u.gender!=='Male')list=list.filter(t=>Number(t.rupees||0)>0&&Number(t.coins||0)>=0&&/earn|bonus|reward/i.test(String(t.kind||'')));
     return send(res,200,{txns:list})}
   if(url==='/call/find'&&me){
-    const kind=d.kind==='video'?'video':'audio',cost=kind==='video'?60:10;
+    const kind=d.kind==='video'?'video':'audio',cost=maleHeartsRate(kind);
     const u=await getUser(me);
     // female souls earn, no coin check for female
     if(u.gender==='Male'&&u.coins<cost&&!(kind==='video'&&Number(u.free_video_mins||0)>0))return send(res,402,{error:'Hearts pathaadhu. Recharge pannunga ♥'});

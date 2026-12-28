@@ -81,6 +81,7 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_privacy TEXT DEFAULT 'everyone';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS google_sub TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS city TEXT;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_activity(id TEXT PRIMARY KEY,user_id TEXT,type TEXT,detail TEXT,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0)`)}
@@ -90,8 +91,8 @@ async function hardDeleteUser(id){if(pg){await q('DELETE FROM soul_reports WHERE
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32 WHERE id=$31',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||''])}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32,city=$33 WHERE id=$31',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||'',cleanCity(u.city)] )}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===14&&d.startsWith('0091'))d=d.slice(4);else if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 /* Verification: auto (video frame + selfie + >=5 sec) -> approved badge.
@@ -116,7 +117,8 @@ async function allVerifications(){try{if(pg){await q('CREATE TABLE IF NOT EXISTS
  return await q('SELECT * FROM soul_verifications ORDER BY at DESC LIMIT 200')}}catch(e){}
  return [...db.verifications].sort((a,b)=>b.at-a.at)}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
+function cleanCity(v){return String(v||'').trim().replace(/\s+/g,' ').slice(0,40)}
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
@@ -350,12 +352,12 @@ const server=http.createServer((req,res)=>{
       return send(res,409,{error:'This mobile number is already registered. Please log in.',existing:true,existing_field:'phone'});
     const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
     u={id:Date.now()+'',name:prof.name,phone:prof.phone,email:g.email,google_sub:g.sub,
-     pass:hashNew(crypto.randomBytes(24).toString('hex')),gender:prof.gender,lang:String(prof.lang||'Tamil').slice(0,40),bio:'',photo:_avOk(prof.photo)?prof.photo:(_avOk(prof.avatar)?prof.avatar:''),interests:'',age:prof.age,
+     pass:hashNew(crypto.randomBytes(24).toString('hex')),gender:prof.gender,lang:String(prof.lang||'Tamil').slice(0,40),city:cleanCity(prof.city),bio:'',photo:_avOk(prof.photo)?prof.photo:(_avOk(prof.avatar)?prof.avatar:''),interests:'',age:prof.age,
      dob:prof.dob||((new Date().getFullYear()-prof.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,
      avatar:_avOk(prof.avatar)?prof.avatar:'',verify_status:verificationDecision(prof.verification,prof.verified).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};
     u.invite_code=makeInviteCode(u);
-    if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,google_sub) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)',
-      [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age,u.google_sub]);
+    if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,google_sub,city) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)',
+      [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age,u.google_sub,u.city]);
     else db.users.push(u);
     await saveVerification(u,verificationDecision(prof.verification,prof.verified));
     await logActivity(u.id,'register','Google sign up');
@@ -377,10 +379,10 @@ const server=http.createServer((req,res)=>{
     const _emailOwner=users.find(x=>d.email&&String(x.email||'').trim().toLowerCase()===d.email);
     if(_emailOwner)return send(res,409,{error:'This email is already registered. Use a different email or log in.',existing:true,existing_field:'email'});
     const u={id:Date.now()+'',name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
-     pass:hashNew(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',bio:'',photo:d.photo||'',
+     pass:hashNew(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',city:cleanCity(d.city),bio:'',photo:d.photo||'',
      interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:verificationDecision(d.verification,d.verified).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
-    if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)',
-      [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age]);
+    if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,city) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)',
+      [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age,u.city]);
     else db.users.push(u);
     await saveVerification(u,verificationDecision(d.verification,d.verified));
     const invCode=String(d.invite_code||'').trim().toUpperCase();
@@ -448,7 +450,7 @@ const server=http.createServer((req,res)=>{
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);
     if(d.name!==undefined){const _n=String(d.name||'').trim().slice(0,60);if(_n.length<3)return send(res,400,{error:'Enter your name'});u.name=_n}if(d.lang!==undefined)u.lang=String(d.lang||'Tamil').slice(0,40);
-    u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
+    if(d.city!==undefined)u.city=cleanCity(d.city);u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
     if(d.bio!==undefined)u.bio=String(d.bio||'').slice(0,300);if(d.interests!==undefined)u.interests=String(d.interests||'').slice(0,300);const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));if(d.photo!==undefined&&_avOk(d.photo))u.photo=d.photo;if(d.avatar!==undefined&&_avOk(d.avatar)){u.avatar=d.avatar;u.photo=d.avatar}if(d.avail!==undefined){if(!['','off','audio','video','audio/video'].includes(String(d.avail).toLowerCase()))return send(res,400,{error:'Invalid availability'});u.avail=String(d.avail).toLowerCase()}if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);
     if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
     if(['everyone','friends','nobody'].includes(d.presence_privacy))u.presence_privacy=d.presence_privacy;

@@ -18,8 +18,9 @@ function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
 function isBusyUser(u){return !!u&&(Number(u.dnd_until||0)>Date.now()||u.manual_status==='busy')}
 function isLiveAvail(u){const a=String((u&&u.avail)||'').toLowerCase();return a==='audio'||a==='video'||a==='audio/video'}
+function inCallUser(id){return Object.values(calls).some(c=>String(c.a)===String(id)||String(c.b)===String(id))}
 function presenceOfUser(u){if(!u)return'offline';
- if(isBusyUser(u))return'busy';
+ if(isBusyUser(u)||inCallUser(u.id))return'busy'; /* call pesitu irundha Available Souls-la varakoodadhu */
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
  const fresh=at&&Date.now()-at<=20000&&st&&st!=='background';
  if(fresh)return'available'; /* app ulla = green */
@@ -122,7 +123,7 @@ async function allVerifications(){try{if(pg){await q('CREATE TABLE IF NOT EXISTS
  return [...db.verifications].sort((a,b)=>b.at-a.at)}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
 function cleanCity(v){return String(v||'').trim().replace(/\s+/g,' ').slice(0,40)}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,in_call:inCallUser(u.id),presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:u.photo||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
@@ -612,6 +613,7 @@ const server=http.createServer((req,res)=>{
       if(d.to){/* FCM ring direct call-ku mattum. Random queue match rendu
          perum searching screen-la irupaanga — WS/poll-la direct connect. */
         fcm=await sendFcmCall(peerU,{type:'incoming_call',callId,peer:me,kind,from_name:u.name,at:pendingCalls[peer].at})}
+      broadcastPresence(me);broadcastPresence(peer);
       return send(res,200,{matched:true,callId,peer,kind,initiator:true,ringing:true,delivered,fcm})}
     if(!waiting[kind].includes(me))waiting[kind].push(me);waitingAt[me]=Date.now();
     return send(res,200,{matched:false,waiting:true})}
@@ -634,7 +636,7 @@ const server=http.createServer((req,res)=>{
       else db.calllogs.push(log);
       if(!c.answered){const caller=await getUser(c.a);await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
       const other=c.a===me?c.b:c.a;
-      push(other,{type:'call_ended',callId:d.callId});delete pendingCalls[c.a];delete pendingCalls[c.b];delete calls[d.callId];
+      push(other,{type:'call_ended',callId:d.callId});delete pendingCalls[c.a];delete pendingCalls[c.b];delete calls[d.callId];broadcastPresence(c.a);broadcastPresence(c.b);
       /* Caller cut / decline: maru phone ring udane stop aaga cancel FCM (WS illanaalum) */
       try{const otherU=await getUser(other);
         await sendFcmCall(otherU,{type:'call_cancelled',callId:d.callId,at:Date.now()},true)}catch(e){}}

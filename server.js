@@ -18,11 +18,25 @@ function push(id,m){const set=clients[id];if(!set)return false;let ok=false;for(
 function isOnline(id){const set=clients[id];if(!set)return false;for(const ws of set)if(ws.readyState===1)return true;return false}
 function isBusyUser(u){return !!u&&(Number(u.dnd_until||0)>Date.now()||u.manual_status==='busy')}
 function isLiveAvail(u){const a=String((u&&u.avail)||'').toLowerCase();return a==='audio'||a==='video'||a==='audio/video'}
-function inCallUser(id){return Object.values(calls).some(c=>String(c.a)===String(id)||String(c.b)===String(id))}
+function inCallUser(id){sweepStaleCalls();return Object.values(calls).some(c=>String(c.a)===String(id)||String(c.b)===String(id))}
+/* Stuck-call sweep: call end miss aana (app close/net cut) rendu perum
+   forever busy+in_call aagi Available Souls/Discover-la marainjiduvanga.
+   Ringing call 60 sec, answered call rendu peroda heartbeat-um 90 sec
+   varalana stale-nu clear pannidu. Call pesum bodhu 5-sec heartbeat
+   varum, so real call clear aagaadhu. */
+let _sweepAt=0;
+function sweepStaleCalls(){const now=Date.now();if(now-_sweepAt<3000)return;_sweepAt=now;
+ for(const id in calls){const c=calls[id];let stale=false;
+  if(!c.answered&&now-Number(c.started||0)>60000)stale=true;
+  if(c.answered){/* real call-la 60 sec-ku charge/signal varum; 150 sec varalana stuck */
+   if(now-Math.max(Number(c.answeredAt||0),Number(c.lastAlive||0),Number(c.started||0))>150000)stale=true}
+  if(stale){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];
+   push(c.a,{type:'call_ended',callId:id});push(c.b,{type:'call_ended',callId:id});
+   setTimeout(()=>{broadcastPresence(c.a);broadcastPresence(c.b)},50)}}}
 function presenceOfUser(u){if(!u)return'offline';
  if(isBusyUser(u)||inCallUser(u.id))return'busy'; /* call pesitu irundha Available Souls-la varakoodadhu */
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
- const fresh=at&&Date.now()-at<=20000&&st&&st!=='background';
+ const fresh=at&&Date.now()-at<=60000&&st&&st!=='background'; /* heartbeat 5 sec; net slow aanaalum 1 min vara green, apram red */
  if(fresh)return'available'; /* app ulla = green */
  if(st==='background'&&at&&Date.now()-at<=60000)return'away'; /* veliya 1 min yellow, apram red */
  return'offline'} /* net off / logout = red */
@@ -622,7 +636,7 @@ const server=http.createServer((req,res)=>{
          poga koodadhu. Opposite side adhe kind-la Go Random / Random click
          panni queue-la vandha mattum dhaan match aagum. Illana searching. */}
     if(peer){delete waitingAt[peer];delete waitingAt[me];const callId=Date.now()+'';
-      calls[callId]={a:me,b:peer,kind,random:!d.to,started:Date.now(),charged:0,answered:false};
+      calls[callId]={a:me,b:peer,kind,random:!d.to,started:Date.now(),charged:0,answered:false,lastAlive:Date.now()};
       pendingCalls[peer]={type:'call_matched',callId,peer:me,kind,random:!d.to,initiator:false,from_name:u.name,at:Date.now()};
       const delivered=push(peer,pendingCalls[peer]);
       let fcm=false;const peerU=await getUser(peer);
@@ -635,15 +649,18 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{matched:false,waiting:true})}
   if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<30000?p:null})}
   if(url==='/call/cancel'&&me){waiting.audio=waiting.audio.filter(id=>id!==me);
-    waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];return send(res,200,{ok:true})}
-  if(url==='/call/signal'&&me){if(d.kind==='accept'){delete pendingCalls[me];const _c=Object.values(calls).find(c=>(c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to));if(_c&&!_c.answered){_c.answered=true;_c.answeredAt=Date.now()}}push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
+    waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];
+    for(const id in calls){const c=calls[id];if(!c.answered&&(c.a===me||c.b===me)){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(c.a===me?c.b:c.a,{type:'call_ended',callId:id});broadcastPresence(c.a);broadcastPresence(c.b)}}
+    return send(res,200,{ok:true})}
+  if(url==='/call/signal'&&me){const _c=Object.values(calls).find(c=>(c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to));if(_c)_c.lastAlive=Date.now();if(d.kind==='accept'){delete pendingCalls[me];if(_c&&!_c.answered){_c.answered=true;_c.answeredAt=Date.now()}}push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
     return send(res,200,{ok:true})}
   if(url==='/call/charge'&&me){
     const c=calls[d.callId];if(!c)return send(res,404,{error:'call not found'});if(c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
-    if(!c.answered){c.answered=true;c.answeredAt=c.answeredAt||Date.now()}
+    c.lastAlive=Date.now();if(!c.answered){c.answered=true;c.answeredAt=c.answeredAt||Date.now()}
     const settled=await settleCallBilling(c);
     const u=await getUser(me);return send(res,200,{ok:true,charged:settled.due,coins:u.coins,earn:Number(u.earn||0),mins:settled.mins,earn_amount:settled.earnTotal})}
-  if(url==='/call/end'&&me){const c=calls[d.callId];
+  if(url==='/call/end'&&me){let c=calls[d.callId];
+    if(!c){for(const id in calls){const x=calls[id];if(x.a===me||x.b===me){delete calls[id];delete pendingCalls[x.a];delete pendingCalls[x.b];push(x.a===me?x.b:x.a,{type:'call_ended',callId:id});broadcastPresence(x.a);broadcastPresence(x.b)}}return send(res,200,{ok:true})}
     if(c&&c.answered){try{await settleCallBilling(c)}catch(e){}}
     if(c){const log={id:Date.now()+'',a:c.a,b:c.b,kind:c.kind,
         status:c.answered?'completed':'missed',at:Date.now(),
@@ -976,7 +993,7 @@ try{const {WebSocketServer}=require('ws');const wss=new WebSocketServer({server}
    if(!clients[d.id])clients[d.id]=new Set();clients[d.id].add(ws);ws._uid=d.id;ws._alive=true;broadcastPresence(d.id);
    const pc=pendingCalls[d.id];if(pc&&Date.now()-pc.at<60000){try{ws.send(JSON.stringify(pc))}catch(e){}}}catch(e){}
   ws.on('pong',()=>ws._alive=true);ws.on('message',()=>ws._alive=true);
-  ws.on('close',()=>{if(ws._uid&&clients[ws._uid]){clients[ws._uid].delete(ws);if(!clients[ws._uid].size)delete clients[ws._uid];broadcastPresence(ws._uid)}})});
+  ws.on('close',()=>{if(ws._uid&&clients[ws._uid]){clients[ws._uid].delete(ws);if(!clients[ws._uid].size){delete clients[ws._uid];const m=presenceMem[ws._uid];if(m&&m.state!=='background')presenceMem[ws._uid]={state:'background',at:Date.now()}}broadcastPresence(ws._uid)}})});
  setInterval(()=>{for(const id in clients)for(const ws of clients[id]){if(ws._alive===false){try{ws.terminate()}catch(e){}continue}ws._alive=false;try{ws.ping()}catch(e){}}},15000);
 }catch(e){console.log('ws missing')}
 server.listen(PORT,()=>console.log('Soul backend on',PORT,pg?'PostgreSQL':'JSON'));

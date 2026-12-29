@@ -209,16 +209,22 @@ function maskEmail(v){const e=String(v||'').trim().toLowerCase(),a=e.indexOf('@'
 let _emailCfg=null;
 async function emailConfig(){
  if(_emailCfg)return _emailCfg;
- if(process.env.BREVO_API_KEY)_emailCfg={provider:'brevo',api_key:process.env.BREVO_API_KEY,from:process.env.BREVO_FROM||process.env.RESEND_FROM||'',from_name:'Souls'};
+ /* Belmo-la BREVO_SENDER_EMAIL / BREVO_SENDER_NAME set panniyachu; pazhaya
+    BREVO_FROM mattum padicha sender empty aagi Brevo code anuppaadhu
+    (health email_from_domain ""). Ella name-um padikkum, illana verified
+    sender fallback. Key paste-la space/newline vandhaalum trim. */
+ if(String(process.env.BREVO_API_KEY||'').trim())_emailCfg={provider:'brevo',api_key:String(process.env.BREVO_API_KEY).trim(),
+  from:String(process.env.BREVO_SENDER_EMAIL||process.env.BREVO_FROM||process.env.SENDER_EMAIL||'altairphotographyofficial@gmail.com').trim(),
+  from_name:String(process.env.BREVO_SENDER_NAME||process.env.SENDER_NAME||'Souls').trim()||'Souls'};
  else if(pg){try{await q('CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT)');
    const r=await q("SELECT value FROM soul_config WHERE key='email_config'");
    if(r[0]){const c=JSON.parse(r[0].value);if(c&&c.api_key&&c.from)_emailCfg=c}}catch(e){console.log('email config load failed')}}
- if(!_emailCfg&&process.env.RESEND_API_KEY)_emailCfg={provider:'resend',api_key:process.env.RESEND_API_KEY,from:process.env.RESEND_FROM||'Souls <onboarding@resend.dev>',from_name:'Souls'};
+ if(!_emailCfg&&String(process.env.RESEND_API_KEY||'').trim())_emailCfg={provider:'resend',api_key:String(process.env.RESEND_API_KEY).trim(),from:String(process.env.RESEND_FROM||'Souls <onboarding@resend.dev>').trim(),from_name:'Souls'};
  return _emailCfg}
 function emailFromDomain(cfg){return cfg?String(cfg.from||'').split('@').pop().replace(/>$/,'').trim():''}
 async function sendEmailOnce(cfg,to,subject,text){
  if(cfg.provider==='brevo'){
-  const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',signal:AbortSignal.timeout(6000),
+  const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',signal:AbortSignal.timeout(8000),
    headers:{'api-key':cfg.api_key,'Content-Type':'application/json',accept:'application/json'},
    body:JSON.stringify({sender:{name:cfg.from_name||'Souls',email:String(cfg.from).replace(/.*<|>.*/g,'').trim()},
     to:[{email:to}],subject,textContent:text})});
@@ -243,6 +249,8 @@ async function emailBlockReason(to){
  const owner=String(process.env.RESEND_OWNER_EMAIL||'altairphotographyofficial@gmail.com').trim().toLowerCase();
  if(cfg.provider==='resend'&&emailFromDomain(cfg)==='resend.dev'&&String(to||'').trim().toLowerCase()!==owner)
   return'email_domain_not_verified';
+ if(cfg.provider==='brevo'&&!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(String(cfg.from||'').replace(/.*<|>.*/g,'').trim()))
+  return'email_domain_not_verified';
  return''}
 async function sendEmail(to,subject,text){
  const cfg=await emailConfig();
@@ -250,9 +258,11 @@ async function sendEmail(to,subject,text){
  const _blocked=await emailBlockReason(to);
  if(_blocked)return{ok:false,error:_blocked};
  /* onboarding@resend.dev = Resend account owner-ku mattum dhaan deliver aagum */
+ /* Timeout/network fail-na marupadiyum try panna app romba neram wait panni
+    "could not connect" varum. Oru vaati fail-na udane clear error sollidu. */
  for(let i=0;i<2;i++){try{const r=await sendEmailOnce(cfg,to,subject,text);
    if(r.ok||r.error==='email_domain_not_verified'||(r.status&&r.status<500))return r;
-  }catch(e){console.log('email send error',e.message);if(i===1)return{ok:false,error:'email_send_failed'}}}
+  }catch(e){console.log('email send error',e.message);return{ok:false,error:'email_send_failed'}}}
  return{ok:false,error:'email_send_failed'}}
 /* ---- FCM HTTP v1: env JSON illa admin endpoint vazhiya DB config (secret code-la illa) ---- */
 let _fcmAccess={token:'',exp:0},_fcmSa=null;
@@ -517,7 +527,7 @@ const server=http.createServer((req,res)=>{
     await logActivity(u.id,'login','Password login');
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
-    if(!rateLimit('forgot:'+clientIp(req)+':'+String(d.email||d.phone||d.id||'').toLowerCase(),5,3600000))return send(res,429,{error:'Too many code requests. Please try again later.'});
+    if(!rateLimit('forgot:'+clientIp(req)+':'+String(d.email||d.phone||d.id||'').toLowerCase(),10,3600000))return send(res,429,{error:'Too many code requests. Please try again later.'});
     const _matches=await authLookup(d.email||d.phone||d.id||'');
     const u=_matches.find(x=>x.email&&x.account_status!=='deleted'&&x.account_status!=='delete_requested');
     if(!u||!u.email)return send(res,404,{error:'No account found for this mobile number or email.'});

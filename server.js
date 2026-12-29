@@ -126,6 +126,7 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS google_sub TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS city TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS state TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_count INT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_value INT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_sent_count INT;
@@ -148,8 +149,8 @@ async function hardDeleteUser(id){if(pg){await q('DELETE FROM soul_reports WHERE
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32,city=$33,profile_photos=$34,profile_photo_status=$35,profile_photo_checks=$36,earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),$37) WHERE id=$31',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'pending',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||'',cleanCity(u.city),typeof u.profile_photos==='string'?u.profile_photos:JSON.stringify(cleanProfilePhotos(u.profile_photos)),u.profile_photo_status||'',typeof u.profile_photo_checks==='string'?u.profile_photo_checks:JSON.stringify(u.profile_photo_checks||[]),Math.max(Number(u.earn_lifetime||0),Number(u.earn||0))] )}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32,city=$33,profile_photos=$34,profile_photo_status=$35,profile_photo_checks=$36,earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),$37),state=$38 WHERE id=$31',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'pending',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||'',cleanCity(u.city),typeof u.profile_photos==='string'?u.profile_photos:JSON.stringify(cleanProfilePhotos(u.profile_photos)),u.profile_photo_status||'',typeof u.profile_photo_checks==='string'?u.profile_photo_checks:JSON.stringify(u.profile_photo_checks||[]),Math.max(Number(u.earn_lifetime||0),Number(u.earn||0)),cleanCity(u.state)] )}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===14&&d.startsWith('0091'))d=d.slice(4);else if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 /* Verification: auto (video frame + selfie + >=5 sec) -> approved badge.
@@ -165,20 +166,33 @@ function verificationDecision(input,legacyVerified,gender){const v=(input&&typeo
     Face reject / doubt-um Admin review. */
  const pitch=Math.max(0,Math.min(400,parseInt(v.voice_pitch,10)||0));
  const samples=Math.max(0,Math.min(200,parseInt(v.voice_samples,10)||0));
+ const pitchP25=Math.max(0,Math.min(400,parseInt(v.voice_p25,10)||0));
+ const pitchP75=Math.max(0,Math.min(400,parseInt(v.voice_p75,10)||0));
+ const oppositeRatio=Math.max(0,Math.min(1,Number(v.voice_opposite_ratio)||0));
  const female=String(gender||'').toLowerCase()!=='male';
+ /* v12.04 female signup strict gate: median mattum paakka koodadhu.
+    Male voice doubt range-la vandhaalum female account create aaga koodadhu.
+    Clear female pitch distribution + approved face irundha mattum approved. */
+ const voiceMatch=female
+  ?(pitch>=170&&pitchP25>=150&&oppositeRatio<=0.25)
+  :(pitch>0&&pitch<=155&&pitchP75>0&&pitchP75<=175&&oppositeRatio<=0.25);
  let block='';
- if(v.gender_check==='mismatch'||(pitch>0&&((female&&pitch<135)||(!female&&pitch>185))))block='voice gender mismatch - admin review';
+ if(v.gender_check==='mismatch'||(pitch>0&&((female&&pitch<160)||(!female&&pitch>170))))block='voice gender mismatch - admin review';
  else if(v.face_check==='rejected')block='face check rejected - admin review';
- else if(v.gender_check==='doubt'||(pitch>0&&((female&&pitch<155)||(!female&&pitch>165))))block='voice gender doubt - admin review';
+ else if(v.gender_check==='doubt'||!voiceMatch)block='voice gender doubt - admin review';
  else if(v.face_check==='pending')block='face check doubt - admin review';
- /* v11.91 gender block strong: voice clear illana (unknown / pitch illa /
-    samples kammi) auto-approve kedayaadhu, Admin review dhaan. */
- else if(v.gender_check!=='match'||!pitch||samples<6)block='voice gender not confirmed - admin review';
+ /* Voice clear illana (unknown / pitch illa / samples kammi) auto-approve
+    kedayaadhu. Female pudhu signup-la keela register route account-e create
+    pannaama block pannum. */
+ else if(v.gender_check!=='match'||!pitch||samples<10)block='voice gender not confirmed - admin review';
  else if(v.face_check!=='approved')block='face check not confirmed - admin review';
  if(block&&(selfie||frame))return{status:'pending',selfie,frame,seconds,lang,reason:block};
- if(selfie&&frame&&seconds>=5&&v.auto!==false&&v.gender_check==='match'&&samples>=6&&v.face_check==='approved'&&((female&&pitch>=155)||(!female&&pitch<=165)))return{status:'approved',selfie,frame,seconds,lang,reason:'auto: voice video + selfie complete'};
+ if(selfie&&frame&&seconds>=5&&v.auto!==false&&v.gender_check==='match'&&samples>=10&&v.face_check==='approved'&&voiceMatch)return{status:'approved',selfie,frame,seconds,lang,reason:'auto: voice video + selfie complete'};
  if(selfie||frame)return{status:'pending',selfie,frame,seconds,lang,reason:String(v.reason||'auto verification incomplete').slice(0,120)};
  return{status:'pending',selfie:'',frame:'',seconds,lang,reason:String(v.reason||'verification photos not received').slice(0,120)}}
+function femaleSignupVerificationBlocked(gender,verification,legacyVerified){
+ if(String(gender||'').toLowerCase()!=='female')return false;
+ return verificationDecision(verification,legacyVerified,gender).status!=='approved'}
 async function saveVerification(u,ver){if(!ver||(!ver.selfie&&!ver.frame&&ver.status==='approved'))return null;
  const r={id:Date.now()+'v'+Math.random().toString(36).slice(2,8),user_id:String(u.id),selfie:ver.selfie||'',frame:ver.frame||'',status:ver.status,reason:ver.reason||'',seconds:ver.seconds||0,lang:ver.lang||u.lang||'',at:Date.now(),reviewed_at:0};
  try{if(pg){await q('CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0)');
@@ -190,10 +204,12 @@ async function allVerifications(){try{if(pg){await q('CREATE TABLE IF NOT EXISTS
  return [...db.verifications].sort((a,b)=>b.at-a.at)}
 function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.dob){const d=new Date(u.dob),n=new Date();a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;if(a>=18&&a<=100)return a}return 0}
 function cleanCity(v){return String(v||'').trim().replace(/\s+/g,' ').slice(0,40)}
+const INTEREST_OPTIONS=['Music','Movies','Travel','Food','Photography','Cricket','Dance','Books','Gaming','Nature','Cooking','Fitness','Fashion','Art','Comedy','Pets','Technology','Shopping','Yoga','Beach'];
+function cleanInterests(v){const arr=Array.isArray(v)?v:String(v||'').split(',');return arr.map(x=>String(x).trim()).filter((x,i,a)=>INTEREST_OPTIONS.includes(x)&&a.indexOf(x)===i).slice(0,5).join(', ')}
 function cleanProfilePhotos(v){let arr=v;if(typeof v==='string'){try{arr=JSON.parse(v)}catch(e){arr=[]}}
  if(!Array.isArray(arr))return[];
  return arr.slice(0,1).map(x=>String(x||'')).filter(x=>x.length<=220000&&/^data:image\/(jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(x))}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const _hid=!!(view&&view.hidden);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:_hid?'':(u.avail||''),online:pr==='available'||pr==='away',presence:pr,in_call:_hid?false:inCallUser(u.id),presence_state:_hid?'':presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceSource(u).at):0),dnd_until:_hid?0:Number(u.dnd_until||0),photo:(isSelf||u.profile_photo_status==='approved'||!(u.photo||'').startsWith('data:image/'))?(u.photo||''):'',photos:(isSelf||u.profile_photo_status==='approved')?cleanProfilePhotos(u.profile_photos):[],photo_status:u.profile_photo_status||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'pending',verified:u.verify_status==='approved'&&u.profile_photo_status!=='pending',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),gift_sent_count:Number(u.gift_sent_count||0),gift_sent_value:Number(u.gift_sent_value||0),creator_level:(String(u.gender||'').trim().toLowerCase()==='male'?null:((Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=5000?'Platinum':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=2000?'Diamond':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=500?'Gold':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=100?'Silver':'Starter'))};
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const _hid=!!(view&&view.hidden);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,state:u.state||'',city:u.city||'',bio:u.bio||'',avail:_hid?'':(u.avail||''),online:pr==='available'||pr==='away',presence:pr,in_call:_hid?false:inCallUser(u.id),presence_state:_hid?'':presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceSource(u).at):0),dnd_until:_hid?0:Number(u.dnd_until||0),photo:(isSelf||u.profile_photo_status==='approved'||!(u.photo||'').startsWith('data:image/'))?(u.photo||''):'',photos:(isSelf||u.profile_photo_status==='approved')?cleanProfilePhotos(u.profile_photos):[],photo_status:u.profile_photo_status||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'pending',verified:u.verify_status==='approved'&&u.profile_photo_status!=='pending',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),gift_sent_count:Number(u.gift_sent_count||0),gift_sent_value:Number(u.gift_sent_value||0),creator_level:(String(u.gender||'').trim().toLowerCase()==='male'?null:((Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=5000?'Platinum':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=2000?'Diamond':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=500?'Gold':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=100?'Silver':'Starter'))};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),earn_lifetime:Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 1000')
@@ -503,7 +519,7 @@ const server=http.createServer((req,res)=>{
     if(!prof.age||prof.age<18)return send(res,400,{error:'You must be 18 or older'});
     if(prof.dob){const _bd=new Date(prof.dob);if(!isNaN(_bd.getTime())){const _now=new Date();let _da=_now.getFullYear()-_bd.getFullYear();if(_now.getMonth()<_bd.getMonth()||(_now.getMonth()===_bd.getMonth()&&_now.getDate()<_bd.getDate()))_da--;if(_da<18)return send(res,400,{error:'You must be 18 or older'});prof.age=_da}}
     if(prof.age>100)return send(res,400,{error:'Enter a valid age'});
-    
+    if(femaleSignupVerificationBlocked(prof.gender,prof.verification,prof.verified))return send(res,403,{error:'Female account verification failed. Please record the voice video and selfie with your own face and voice.',code:'female_verification_failed'});
     const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
     u={id:newId(),name:prof.name,phone:prof.phone,email:g.email,google_sub:g.sub,
      pass:hashNew(crypto.randomBytes(24).toString('hex')),gender:prof.gender,lang:String(prof.lang||'Tamil').slice(0,40),city:cleanCity(prof.city),bio:'',photo:_avOk(prof.photo)?prof.photo:(_avOk(prof.avatar)?prof.avatar:''),interests:'',age:prof.age,
@@ -529,11 +545,12 @@ const server=http.createServer((req,res)=>{
     if(!rateLimit('register:'+clientIp(req),60,3600000))return send(res,429,{error:'Too many sign-up attempts. Please try again later.'});
     const users=await authUsers();
     d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone)||null;d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(d.dob){const _bd=new Date(d.dob);if(isNaN(_bd.getTime()))return send(res,400,{error:'Enter a valid date of birth'});const _now=new Date();let _da=_now.getFullYear()-_bd.getFullYear();if(_now.getMonth()<_bd.getMonth()||(_now.getMonth()===_bd.getMonth()&&_now.getDate()<_bd.getDate()))_da--;if(_da<18)return send(res,400,{error:'You must be 18 or older'});d.age=_da}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
-    const _avOk2=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));d.avatar=_avOk2(d.avatar)?d.avatar:'';d.photo=_avOk2(d.photo)?d.photo:d.avatar;d.lang=String(d.lang||'Tamil').slice(0,40);d.interests=String(d.interests||'').slice(0,300);
+    const _avOk2=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));d.avatar=_avOk2(d.avatar)?d.avatar:'';d.photo=_avOk2(d.photo)?d.photo:d.avatar;d.lang=String(d.lang||'Tamil').slice(0,40);d.interests=cleanInterests(d.interests);
     const _phoneOwner=d.phone?users.find(x=>normPhone(x.phone)===d.phone):null;
     if(_phoneOwner)return send(res,409,{error:'This mobile number is already registered. Please log in.',existing:true,existing_field:'phone'});
     const _emailOwner=users.find(x=>d.email&&String(x.email||'').trim().toLowerCase()===d.email);
     if(_emailOwner)return send(res,409,{error:'This email is already registered. Use a different email or log in.',existing:true,existing_field:'email'});
+    if(femaleSignupVerificationBlocked(d.gender,d.verification,d.verified))return send(res,403,{error:'Female account verification failed. Please record the voice video and selfie with your own face and voice.',code:'female_verification_failed'});
     const u={id:newId(),name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
      pass:hashNew(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',city:cleanCity(d.city),bio:'',photo:d.photo||'',
      interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,earn_lifetime:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:verificationDecision(d.verification,d.verified,d.gender).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
@@ -652,11 +669,11 @@ const server=http.createServer((req,res)=>{
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);
     if(d.name!==undefined){const _n=String(d.name||'').trim().slice(0,60);if(_n.length<3)return send(res,400,{error:'Enter your name'});u.name=_n}if(d.lang!==undefined)u.lang=String(d.lang||'Tamil').slice(0,40);
-    if(d.city!==undefined)u.city=cleanCity(d.city);u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined){const _foods=['pizza','burger','fries','hotdog','sandwich','taco','burrito','sushi','ramen','pasta','salad','soup','steak','chicken','shrimp','dumpling','curry','biryani','dosa','pancakes','waffle','donut','cupcake','cake','cookie','chocolate','candy','lollipop','icecream','sundae','pudding','pie','croissant','pretzel','popcorn','cheese','egg','bacon','avocado','strawberry','mango','banana','apple','grapes','watermelon','pineapple','coffee','bubbletea','juice','milkshake','chocolates','teddy','flowers','perfume','ring','watch','rose','tulip','sunflower','blossom','hibiscus','lotus','peach','cherries','blueberries','kiwi','lemon','orange','pear','coconut','carrot','corn','honey','tea','baguette','lobster','crab','bento','riceball','dango','shavedice','loveletter','ribbon','redheart','sparklingheart','heartgift','heartarrow','moon','star','glowingstar','butterfly','dove','bunny','kitten','puppy','unicorn','crown','handbag','heels','dress','sunglasses','headphones','silverheart','goldheart','diamondheart','platinumheart'];
+    if(d.state!==undefined)u.state=cleanCity(d.state);if(d.city!==undefined)u.city=cleanCity(d.city);u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?cleanInterests(d.interests):u.interests;if(d.cravings!==undefined){const _foods=['pizza','burger','fries','hotdog','sandwich','taco','burrito','sushi','ramen','pasta','salad','soup','steak','chicken','shrimp','dumpling','curry','biryani','dosa','pancakes','waffle','donut','cupcake','cake','cookie','chocolate','candy','lollipop','icecream','sundae','pudding','pie','croissant','pretzel','popcorn','cheese','egg','bacon','avocado','strawberry','mango','banana','apple','grapes','watermelon','pineapple','coffee','bubbletea','juice','milkshake','chocolates','teddy','flowers','perfume','ring','watch','rose','tulip','sunflower','blossom','hibiscus','lotus','peach','cherries','blueberries','kiwi','lemon','orange','pear','coconut','carrot','corn','honey','tea','baguette','lobster','crab','bento','riceball','dango','shavedice','loveletter','ribbon','redheart','sparklingheart','heartgift','heartarrow','moon','star','glowingstar','butterfly','dove','bunny','kitten','puppy','unicorn','crown','handbag','heels','dress','sunglasses','headphones','silverheart','goldheart','diamondheart','platinumheart'];
      const _cr=(Array.isArray(d.cravings)?d.cravings:String(d.cravings||'').split(',')).map(x=>String(x).trim().toLowerCase()).filter((x,i,a)=>x&&a.indexOf(x)===i);
      if(_cr.length>20||_cr.some(x=>!_foods.includes(x)))return send(res,400,{error:'Maximum 20 valid Cravings only'});
      u.cravings=_cr.join(',')}
-    if(d.bio!==undefined)u.bio=String(d.bio||'').slice(0,300);if(d.interests!==undefined)u.interests=String(d.interests||'').slice(0,300);const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
+    if(d.bio!==undefined)u.bio=String(d.bio||'').slice(0,300);if(d.interests!==undefined)u.interests=cleanInterests(d.interests);const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
     if(d.photos!==undefined){if(!Array.isArray(d.photos)||d.photos.length>1)return send(res,400,{error:'Maximum 1 profile photo only'});
      const _ph=cleanProfilePhotos(d.photos);if(_ph.length!==d.photos.length)return send(res,400,{error:'Photo is too large. Please choose a smaller photo.'});
      const _oldPh=cleanProfilePhotos(u.profile_photos);

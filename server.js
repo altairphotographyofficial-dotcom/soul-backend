@@ -6,10 +6,16 @@ if(process.env.DATABASE_URL){const {Pool}=require('pg');
 async function q(sql,p){return (await pg.query(sql,p)).rows}
 let db={users:[],messages:[],txns:[],friends:[],calllogs:[],notifs:[],blocks:[],reports:[],activity:[],verifications:[],withdrawals:[]};
 const clients={},waiting={audio:[],video:[]},waitingAt={},calls={},pendingCalls={},presenceMem={};
+const _rl={},_resetTries={},_locks={};
+function rateLimit(key,max,windowMs){const now=Date.now();const a=(_rl[key]||[]).filter(t=>now-t<windowMs);if(a.length>=max){_rl[key]=a;return false}a.push(now);_rl[key]=a;return true}
+function clientIp(req){return String(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',')[0].trim()}
+async function withLock(key,fn){const prev=_locks[key]||Promise.resolve();let release;const cur=new Promise(r=>release=r);_locks[key]=prev.then(()=>cur);await prev;try{return await fn()}finally{release()}}
+function newId(suffix){return Date.now()+''+Math.random().toString(36).slice(2,9)+(suffix||'')}
+async function isBlockedPair(a,b){if(pg)return (await q('SELECT 1 FROM soul_blocks WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[a,b])).length>0;return db.blocks.some(x=>(x.a===a&&x.b===b)||(x.a===b&&x.b===a))}
 function hash(p){return crypto.scryptSync(p,'soul-salt',32).toString('hex')}
 function hashNew(p){const salt=crypto.randomBytes(16).toString('hex');return 's2$'+salt+'$'+crypto.scryptSync(String(p||''),salt,32).toString('hex')}
 function verifyPass(p,stored){stored=String(stored||'');if(stored.startsWith('s2$')){const parts=stored.split('$');if(parts.length!==3)return false;const h=crypto.scryptSync(String(p||''),parts[1],32).toString('hex');return h.length===parts[2].length&&crypto.timingSafeEqual(Buffer.from(h),Buffer.from(parts[2]))}return stored===hash(p||'')}
-const AUTH_SECRET=process.env.AUTH_SECRET||process.env.ADMIN_KEY||'soul-admin-2026';
+const AUTH_SECRET=process.env.AUTH_SECRET||process.env.ADMIN_KEY||crypto.randomBytes(32).toString('hex'); /* set AUTH_SECRET env in production; random fallback = tokens reset on restart, never a known literal */
 function adminAuthorized(req){const expected=process.env.ADMIN_KEY||'';const given=String(req.headers['x-admin-key']||'');if(!expected||!given)return false;const a=Buffer.from(given),b=Buffer.from(expected);return a.length===b.length&&crypto.timingSafeEqual(a,b)}
 function token(u){const body=Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+3650*864e5})).toString('base64url');const sig=crypto.createHmac('sha256',AUTH_SECRET).update(body).digest('base64url');return body+'.'+sig}
 function auth(req){try{const t=(req.headers.authorization||'').replace('Bearer ','');const parts=t.split('.');if(parts.length!==2)return null;const sig=crypto.createHmac('sha256',AUTH_SECRET).update(parts[0]).digest('base64url');if(sig.length!==parts[1].length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(parts[1])))return null;const d=JSON.parse(Buffer.from(parts[0],'base64url').toString());return d.exp>Date.now()?String(d.id):null}catch(e){return null}}
@@ -32,10 +38,14 @@ function sweepStaleCalls(){const now=Date.now();if(now-_sweepAt<3000)return;_swe
    if(now-Math.max(Number(c.answeredAt||0),Number(c.lastAlive||0),Number(c.started||0))>150000)stale=true}
   if(stale){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];
    push(c.a,{type:'call_ended',callId:id});push(c.b,{type:'call_ended',callId:id});
+   if(c.answered){settleCallBilling(c).then(async()=>{try{const log={id:newId(),a:c.a,b:c.b,kind:c.kind,status:'completed',at:Date.now(),hearts_deducted:c.charged||0,earn_amount:Number(c.earnPaid||0)};
+     if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);else db.calllogs.push(log)}catch(e){}}).catch(()=>{})}
    setTimeout(()=>{broadcastPresence(c.a);broadcastPresence(c.b)},50)}}}
+setInterval(()=>{try{sweepStaleCalls()}catch(e){}},15000);
 function presenceOfUser(u){if(!u)return'offline';
  if(isBusyUser(u)||inCallUser(u.id))return'busy'; /* call pesitu irundha Available Souls-la varakoodadhu */
  const m=presenceMem[u.id],at=m?m.at:Number(u.last_seen||0),st=m?m.state:(u.presence_state||'');
+ if(st==='offline')return'offline'; /* logout = udane red, away illa */
  const fresh=at&&Date.now()-at<=60000&&st&&st!=='background'; /* heartbeat 5 sec; net slow aanaalum 1 min vara green, apram red */
  if(fresh)return'available'; /* app ulla = green */
  if(st==='background'&&at&&Date.now()-at<=60000)return'away'; /* veliya 1 min yellow, apram red */
@@ -49,8 +59,8 @@ async function areFriends(a,b){if(String(a)===String(b))return true;
 async function presenceForViewer(u,viewerId){const pr=presenceOfUser(u);
  if(!viewerId||String(viewerId)===String(u.id))return{presence:pr,last_seen:presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)};
  const priv=u.presence_privacy||'everyone';
- if(priv==='nobody')return{presence:'offline',last_seen:0};
- if(priv==='friends'&&!(await areFriends(viewerId,u.id)))return{presence:'offline',last_seen:0};
+ if(priv==='nobody')return{presence:'offline',last_seen:0,hidden:true};
+ if(priv==='friends'&&!(await areFriends(viewerId,u.id)))return{presence:'offline',last_seen:0,hidden:true};
  /* last seen: friends/self always; everyone-privacy users show to all */
  const showSeen=priv==='everyone'||await areFriends(viewerId,u.id);
  return{presence:pr,last_seen:showSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0}}
@@ -102,6 +112,8 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS profile_photos TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS profile_photo_status TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS profile_photo_checks TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS earn_lifetime NUMERIC DEFAULT 0;
+ UPDATE soul_users SET earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),COALESCE(earn,0)) WHERE COALESCE(earn_lifetime,0)<COALESCE(earn,0);
  UPDATE soul_users u SET gift_count=COALESCE((SELECT COUNT(*) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift_earning'),0),gift_value=COALESCE((SELECT ROUND(SUM(t.rupees)*6) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift_earning'),0) WHERE u.gift_count IS NULL;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_activity(id TEXT PRIMARY KEY,user_id TEXT,type TEXT,detail TEXT,at BIGINT);
@@ -113,8 +125,8 @@ async function hardDeleteUser(id){if(pg){await q('DELETE FROM soul_reports WHERE
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32,city=$33,profile_photos=$34,profile_photo_status=$35,profile_photo_checks=$36 WHERE id=$31',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||'',cleanCity(u.city),typeof u.profile_photos==='string'?u.profile_photos:JSON.stringify(cleanProfilePhotos(u.profile_photos)),u.profile_photo_status||'',typeof u.profile_photo_checks==='string'?u.profile_photo_checks:JSON.stringify(u.profile_photo_checks||[])] )}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32,city=$33,profile_photos=$34,profile_photo_status=$35,profile_photo_checks=$36,earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),$37) WHERE id=$31',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'approved',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||'',cleanCity(u.city),typeof u.profile_photos==='string'?u.profile_photos:JSON.stringify(cleanProfilePhotos(u.profile_photos)),u.profile_photo_status||'',typeof u.profile_photo_checks==='string'?u.profile_photo_checks:JSON.stringify(u.profile_photo_checks||[]),Math.max(Number(u.earn_lifetime||0),Number(u.earn||0))] )}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===14&&d.startsWith('0091'))d=d.slice(4);else if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 /* Verification: auto (video frame + selfie + >=5 sec) -> approved badge.
@@ -127,7 +139,6 @@ function verificationDecision(input,legacyVerified){const v=(input&&typeof input
  const lang=String(v.lang||'').slice(0,40);
  if(selfie&&frame&&seconds>=5&&v.auto!==false)return{status:'approved',selfie,frame,seconds,lang,reason:'auto: voice video + selfie complete'};
  if(selfie||frame)return{status:'pending',selfie,frame,seconds,lang,reason:String(v.reason||'auto verification incomplete').slice(0,120)};
- if(legacyVerified===true)return{status:'approved',selfie:'',frame:'',seconds,lang,reason:'legacy app verification'};
  return{status:'pending',selfie:'',frame:'',seconds,lang,reason:String(v.reason||'verification photos not received').slice(0,120)}}
 async function saveVerification(u,ver){if(!ver||(!ver.selfie&&!ver.frame&&ver.status==='approved'))return null;
  const r={id:Date.now()+'v'+Math.random().toString(36).slice(2,8),user_id:String(u.id),selfie:ver.selfie||'',frame:ver.frame||'',status:ver.status,reason:ver.reason||'',seconds:ver.seconds||0,lang:ver.lang||u.lang||'',at:Date.now(),reviewed_at:0};
@@ -142,11 +153,11 @@ function ageOfUser(u){let a=parseInt(u.age,10);if(a>=18&&a<=100)return a;if(u.do
 function cleanCity(v){return String(v||'').trim().replace(/\s+/g,' ').slice(0,40)}
 function cleanProfilePhotos(v){let arr=v;if(typeof v==='string'){try{arr=JSON.parse(v)}catch(e){arr=[]}}
  if(!Array.isArray(arr))return[];
- return arr.slice(0,2).map(x=>String(x||'')).filter(x=>x.length<=220000&&/^data:image\/(jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(x))}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:u.avail||'',online:pr==='available'||pr==='away',presence:pr,in_call:inCallUser(u.id),presence_state:presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:Number(u.dnd_until||0),photo:(isSelf||u.profile_photo_status==='approved'||!(u.photo||'').startsWith('data:image/'))?(u.photo||''):'',photos:(isSelf||u.profile_photo_status==='approved')?cleanProfilePhotos(u.profile_photos):[],photo_status:u.profile_photo_status||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),creator_level:(u.gender==='Male'?null:(Number(u.earn||0)>=5000?'Platinum':Number(u.earn||0)>=2000?'Diamond':Number(u.earn||0)>=500?'Gold':Number(u.earn||0)>=100?'Silver':'Starter'))};
+ return arr.slice(0,1).map(x=>String(x||'')).filter(x=>x.length<=220000&&/^data:image\/(jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(x))}
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const _hid=!!(view&&view.hidden);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:_hid?'':(u.avail||''),online:pr==='available'||pr==='away',presence:pr,in_call:_hid?false:inCallUser(u.id),presence_state:_hid?'':presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceMem[u.id]?presenceMem[u.id].at:Number(u.last_seen||0)):0),dnd_until:_hid?0:Number(u.dnd_until||0),photo:(isSelf||u.profile_photo_status==='approved'||!(u.photo||'').startsWith('data:image/'))?(u.photo||''):'',photos:(isSelf||u.profile_photo_status==='approved')?cleanProfilePhotos(u.profile_photos):[],photo_status:u.profile_photo_status||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),creator_level:(u.gender==='Male'?null:((Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=5000?'Platinum':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=2000?'Diamond':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=500?'Gold':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=100?'Silver':'Starter'))};
  if(!isSelf)return base;
- return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
-async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 200')
+ return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),earn_lifetime:Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
+async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 1000')
  :[...db.users].sort((a,b)=>b.at-a.at)}
 async function authUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC')
  :[...db.users].sort((a,b)=>b.at-a.at)}
@@ -166,7 +177,7 @@ async function emailConfig(){
 function emailFromDomain(cfg){return cfg?String(cfg.from||'').split('@').pop().replace(/>$/,'').trim():''}
 async function sendEmailOnce(cfg,to,subject,text){
  if(cfg.provider==='brevo'){
-  const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',
+  const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',signal:AbortSignal.timeout(8000),
    headers:{'api-key':cfg.api_key,'Content-Type':'application/json',accept:'application/json'},
    body:JSON.stringify({sender:{name:cfg.from_name||'Souls',email:String(cfg.from).replace(/.*<|>.*/g,'').trim()},
     to:[{email:to}],subject,textContent:text})});
@@ -174,7 +185,7 @@ async function sendEmailOnce(cfg,to,subject,text){
   const detail=await r.text().catch(()=>'');
   console.log('brevo email failed',r.status,detail.slice(0,300));
   return{ok:false,error:/sender|not verified|unauthorized/i.test(detail)?'email_domain_not_verified':'email_send_failed',status:r.status}}
- const r=await fetch('https://api.resend.com/emails',{method:'POST',
+ const r=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(8000),
   headers:{Authorization:'Bearer '+cfg.api_key,'Content-Type':'application/json'},
   body:JSON.stringify({from:cfg.from,to:[to],subject,text})});
  if(r.ok)return{ok:true};
@@ -209,7 +220,7 @@ async function fcmAccessToken(sa){
  const claim=b64url(JSON.stringify({iss:sa.client_email,scope:'https://www.googleapis.com/auth/firebase.messaging',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+3600}));
  const sig=crypto.createSign('RSA-SHA256').update(head+'.'+claim).sign(sa.private_key);
  const jwt=head+'.'+claim+'.'+b64url(sig);
- const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',
+ const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',signal:AbortSignal.timeout(8000),
   headers:{'Content-Type':'application/x-www-form-urlencoded'},
   body:'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion='+jwt});
  const j=await r.json();if(!j.access_token)throw new Error('fcm oauth failed');
@@ -221,7 +232,7 @@ async function sendFcmCall(peerUser,data,force){
   if(!sa||!peerUser||!peerUser.fcm_token)return false;
   if(!force&&isBusyUser(peerUser))return false; /* Do Not Disturb (cancel push force) */
   const at=await fcmAccessToken(sa);
-  const r=await fetch('https://fcm.googleapis.com/v1/projects/'+sa.project_id+'/messages:send',{
+  const r=await fetch('https://fcm.googleapis.com/v1/projects/'+sa.project_id+'/messages:send',{signal:AbortSignal.timeout(8000),
    method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},
    body:JSON.stringify({message:{token:peerUser.fcm_token,
      data:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,String(v)])),
@@ -266,7 +277,8 @@ function payableEarnAmount(kind,answeredAt,endedAt){
  for(let i=0;i<mins;i++)total+=earnRate(kind,start+i*60000);
  return round2(total)}
 async function insertTxn(t){if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t)}
-async function settleCallBilling(c,now){
+async function settleCallBilling(c,now){return withLock('call:'+(c&&c._id||''),()=>settleCallBillingInner(c,now))}
+async function settleCallBillingInner(c,now){
  now=Number(now||Date.now());
  if(!c||!c.answered)return{due:0,earnDelta:0,earnTotal:0,mins:0};
  const mins=chargedMins(c.answeredAt||c.started,now);
@@ -301,7 +313,7 @@ async function settleCallBilling(c,now){
   earnTotal=round2(gross*frac);
   earnDelta=Math.max(0,round2(earnTotal-Number(c.earnPaid||0)));
   if(earnDelta>0){
-   creator.earn=round2(Number(creator.earn||0)+earnDelta);await saveUser(creator);
+   creator.earn=round2(Number(creator.earn||0)+earnDelta);creator.earn_lifetime=round2(Math.max(Number(creator.earn_lifetime||0),Number(creator.earn||0)-earnDelta)+earnDelta);await saveUser(creator);
    await insertTxn({id:Date.now()+'e'+Math.random().toString(36).slice(2,7),user_id:creator.id,kind:'earning',coins:0,rupees:earnDelta,note:c.kind+' '+earningMins(c.answeredAt||c.started,now)+'min',at:now});
    c.earnPaid=earnTotal;
   }
@@ -324,7 +336,7 @@ async function verifyGoogleIdToken(idToken){
  if(!clientId)return{error:'Google login setup is not finished yet.',code:'google_not_configured',status:503};
  if(!idToken||String(idToken).length>5000)return{error:'Google login could not complete. Please try again.',status:400};
  let info;
- try{const r=await fetch('https://oauth2.googleapis.com/tokeninfo?id_token='+encodeURIComponent(String(idToken)));
+ try{const r=await fetch('https://oauth2.googleapis.com/tokeninfo?id_token='+encodeURIComponent(String(idToken)),{signal:AbortSignal.timeout(8000)});
   info=await r.json().catch(()=>null);
   if(!r.ok||!info)return{error:'Google login could not be verified. Please try again.',status:401};
  }catch(e){return{error:'Could not verify Google login. Please check your internet and try again.',status:502}}
@@ -336,13 +348,19 @@ async function verifyGoogleIdToken(idToken){
  return{sub:String(info.sub),email:String(info.email).trim().toLowerCase(),name:String(info.name||'Soul').trim().slice(0,60)||'Soul',picture:String(info.picture||'')}}
 const LEGAL_PAGES={"terms": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Terms & Conditions - Souls</title><style>*{box-sizing:border-box}html{scroll-behavior:smooth}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:linear-gradient(180deg,#571C33 0,#7A2A47 210px,#FFF6EE 211px,#FFF9F2 100%);color:#33202A;margin:0;padding:26px 16px 48px;line-height:1.75;font-size:16.5px;-webkit-font-smoothing:antialiased}\n.wrap{max-width:780px;margin:0 auto}.brand{color:#F3C9D4;letter-spacing:.24em;font-size:12px;font-weight:700;text-transform:uppercase;margin:18px 4px 6px}\nh1{font-family:Georgia,'Playfair Display','Times New Roman',serif;color:#FFF9F2;font-size:40px;line-height:1.12;margin:0 4px 6px;font-weight:700}\nh2{color:#571C33;font-size:19px;line-height:1.35;margin:30px 0 8px;padding-left:12px;border-left:4px solid #C99A68}\nh2:first-child{margin-top:6px}p,li{margin:7px 0}ul{padding-left:22px}li::marker{color:#B05C78}\n.card{background:#FFFFFF;border:1px solid #F0D9DE;border-radius:22px;padding:24px 26px 28px;box-shadow:0 18px 44px rgba(87,28,51,.14)}\n.small{color:#EBCBD4;font-size:14px;margin:0 4px}.note{background:#FBE9EF;border:1px solid #EFC7D2;border-radius:14px;padding:12px 16px;margin:16px 0}\na{color:#8E2449;font-weight:700;text-decoration-thickness:1px;text-underline-offset:3px}\nbutton{background:rgba(255,249,242,.14);border:1px solid rgba(255,249,242,.45);color:#FFF9F2;border-radius:999px;padding:9px 18px;font-weight:700;font-size:14.5px;cursor:pointer;font-family:inherit}\nbutton:active{background:rgba(255,249,242,.3)}\n.nav{position:sticky;top:10px;z-index:5;display:flex;gap:8px;flex-wrap:wrap;margin:20px 0 16px;background:rgba(255,249,242,.92);backdrop-filter:blur(8px);border:1px solid #EFD2DA;border-radius:999px;padding:6px;box-shadow:0 8px 24px rgba(87,28,51,.10)}\n.nav a{flex:1;text-align:center;border-radius:999px;padding:9px 10px;text-decoration:none;font-size:14px;color:#571C33;white-space:nowrap}\n.nav a.on{background:#571C33;color:#FFF9F2;box-shadow:0 4px 14px rgba(87,28,51,.35)}\n.foot{margin-top:24px;color:#8A6A70;font-size:14px;text-align:center}\n@media(max-width:560px){body{font-size:16px;padding:20px 12px 40px}h1{font-size:32px}.card{padding:20px 18px 24px;border-radius:18px}.nav a{font-size:12.5px;padding:8px 4px}}\n@media print{body{background:#fff}.nav,button{display:none}.brand,h1,.small{color:#571C33}.card{box-shadow:none;border:none}}</style></head>\n<body><div class=\"wrap\">\n<button onclick=\"history.back()\">&larr; Back</button>\n<p class=\"brand\">Souls &middot; Talk - Connect - Belong</p>\n<h1>Terms & Conditions</h1>\n<p class=\"small\">Last updated: 28 December 2026</p>\n<div class=\"nav\"><a class=\"on\" href=\"/terms\">Terms & Conditions</a><a class=\"\" href=\"/privacy\">Privacy Policy</a><a class=\"\" href=\"/refund\">Refund Policy</a></div>\n<div class=\"card\"><h2>1. About Souls</h2><p>Souls is an adults-only social app that helps users connect through audio calls, video calls, chat, friend requests, Discover, Soul Match, food-gift Cravings and related features. By creating an account or using Souls, you agree to these Terms &amp; Conditions and our Privacy Policy. If you do not agree, please do not use the app.</p><h2>2. Eligibility — 18+ only</h2><p>You must be at least <b>18 years old</b> to create an account or use Souls. You confirm that the date of birth and other details you provide are true and correct. Accounts found to belong to a person under 18, or created with false age or identity details, may be suspended or deleted without notice.</p><h2>3. Your account</h2><ul><li>Register with your own name, mobile number, email address, date of birth, city, language and gender. Gender selected at sign-up is locked and cannot be changed later.</li><li>Keep your password private. You are responsible for all activity under your account. Inform us immediately if you believe your account has been used without your permission.</li><li>One person should maintain only one account. Creating multiple, fake or impersonation accounts is not allowed.</li><li>You may sign in with Google where available. Google sign-in users must still complete the Souls profile, age, gender, city and verification steps.</li></ul><h2>4. Verification</h2><p>To keep Souls safe, users may be asked to complete a voice-video verification (reading the text shown in the selected language) and a live selfie. Where automatic verification cannot be completed, the selfie and a frame from the verification video may be sent for admin review. A verified badge is given only after successful verification. Verification does not guarantee the identity, character or intentions of any user, so please use your own judgement while interacting.</p><h2>5. Respectful conduct</h2><p>Souls is a friendship and conversation app. You agree that you will not:</p><ul><li>harass, threaten, abuse, stalk or discriminate against any user;</li><li>share or request nudity, sexual content involving minors, or any illegal content;</li><li>record, screenshot for misuse, publish or share another user's call, chat, photo or personal details without their clear consent;</li><li>ask for or share bank details, OTPs, passwords, Aadhaar or other sensitive documents in chat or calls;</li><li>promote scams, gambling, loans, crypto schemes, external paid services or spam;</li><li>impersonate another person, use another person's photos, or misrepresent your age, gender or city;</li><li>attempt to hack, scrape, reverse-engineer, overload or misuse the app, its servers or other users' accounts.</li></ul><p>Sharing personal contact details is at your own risk. Souls is not responsible for meetings, payments or arrangements made outside the app.</p><h2>6. Chat, calls and availability</h2><ul><li>Audio calls connect only with audio availability and video calls only with video availability. Random calls connect only users who have entered the random queue for that call type.</li><li>Female users may switch audio/video availability on or off and may use Do Not Disturb. Unavailable users must not be disturbed through other means.</li><li>Calls are charged only after the other user answers, as explained in Section 8. Network quality, device settings and permissions can affect call connection and ringing.</li><li>Do not use calls or chat for emergency services. Souls is not an emergency, medical, counselling or dating-guarantee service.</li></ul><h2>7. City and Discover</h2><p>The city you select is used to show Nearby Souls and may be shown on your profile or Discover card. Please select your real city. Souls does not use live GPS tracking for Nearby; Nearby is based on the city saved in the profile.</p><h2>8. Hearts, charges and gifts</h2><ul><li><b>Hearts</b> are the in-app currency of Souls. At the current rate, <b>₹50 = 100 Hearts</b>. Current call rates shown in the app are: male audio call <b>10 Hearts per minute (₹5)</b> and male video call <b>50 Hearts per minute (₹25)</b>. A male user's first deduction is made after 15 seconds of a connected call and then for each following minute. A message or sticker sent by a male user costs <b>2 Hearts</b>.</li><li>Rates, packs and offers may change in future. The rate shown in the app at the time of purchase or use will apply.</li><li>Food gifts (Cravings) cost the Hearts shown on each gift. Once a gift is successfully sent, it cannot be taken back.</li><li>Hearts have no cash value outside Souls, cannot be transferred between users, and cannot be exchanged for cash except where a refund is approved under our Refund Policy.</li></ul><h2>9. Hearts expiry — 6 months</h2><p>Paid Hearts must be used within <b>6 months from the date of purchase</b>. Paid Hearts that remain unused after 6 months will <b>expire and be forfeited</b> and will not be refunded, except where applicable law requires otherwise. Free, bonus, reward or promotional Hearts may have a shorter validity, which will be shown in the app or offer details. Please check your Hearts balance and use your Hearts before they expire.</p><h2>10. Female earnings and withdrawal</h2><ul><li>Female users earn from eligible connected calls. At the current rate, female earning is <b>₹2.00 per audio minute</b> and <b>₹8.00 per video minute</b>. Earning starts only after the first 30 seconds of a connected call; calls ending within 30 seconds do not earn.</li><li>Gift earnings are credited as shown in the app. Earnings may be reversed or withheld where fraud, abuse, fake calls, self-calling, chargeback or a billing error is verified.</li><li>Withdrawal is subject to the minimum amount shown in the app (currently <b>₹50</b>), identity/KYC verification and valid bank details in the user's own name. Payout timelines depend on verification and banking/payment partners. Taxes, if applicable, may be deducted as required by law.</li></ul><h2>11. Rewards, streaks and invites</h2><p>Soul Streak, Soul Bond, Creator Level, Invite &amp; Earn and similar rewards are promotional benefits. Eligibility, amounts and availability may change or be withdrawn. Rewards obtained through fake accounts, self-invites or abuse may be cancelled.</p><h2>12. Report, block and enforcement</h2><p>You may report or block any user from chat, call or profile options. We may review reports and take action including warning, restricting features, suspending or deleting an account. Reports are sent to the Admin for review. Reporting or blocking a user does not automatically delete or suspend that account; only the Admin may suspend or delete an account after review. We may also remove content or accounts that violate these Terms or the law, with or without notice.</p><h2>13. Account deletion and unused Hearts refund</h2><p>You may request account deletion from Profile settings. Deletion requests are reviewed by the admin; until approval, login may be blocked and the profile hidden. If your account is deleted, any <b>unused paid Hearts</b> remaining in the account will be refunded to the original payment method within <b>7 days (1 week) after deletion approval</b>, subject to the conditions in our Refund Policy. Free, bonus, reward, gift, streak or earned amounts are not refundable as cash.</p><h2>14. Refunds</h2><p>Refunds are governed by our <a href=\"/refund\">Refund Policy</a>, which forms part of these Terms. Charges for successfully connected calls, sent messages/stickers and sent gifts are normally non-refundable, except for a verified wrong charge.</p><h2>15. Availability and changes</h2><p>We work to keep Souls available and safe, but we do not guarantee uninterrupted service, successful matching, call connection, earnings or income. Features, rates and these Terms may be updated. Continued use of Souls after an update means you accept the updated Terms.</p><h2>16. Liability</h2><p>To the extent permitted by law, Souls and its operator are not liable for the conduct of users, loss arising from interactions or arrangements outside the app, network/device failures, or indirect losses. Nothing in these Terms limits liability that cannot be limited under applicable law.</p><h2>17. Governing law and contact</h2><p>These Terms are governed by the laws of India. For questions, complaints or legal notices, contact us at <a href=\"mailto:altairphotographyofficial@gmail.com\">altairphotographyofficial@gmail.com</a> or through Help &amp; Support in the app.</p></div>\n<p class=\"foot\">Souls &middot; 18+ only &middot; altairphotographyofficial@gmail.com</p>\n</div>\n<script>window.handleBack=function(){history.back();return true};</script>\n</body></html>\n", "privacy": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Privacy Policy - Souls</title><style>*{box-sizing:border-box}html{scroll-behavior:smooth}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:linear-gradient(180deg,#571C33 0,#7A2A47 210px,#FFF6EE 211px,#FFF9F2 100%);color:#33202A;margin:0;padding:26px 16px 48px;line-height:1.75;font-size:16.5px;-webkit-font-smoothing:antialiased}\n.wrap{max-width:780px;margin:0 auto}.brand{color:#F3C9D4;letter-spacing:.24em;font-size:12px;font-weight:700;text-transform:uppercase;margin:18px 4px 6px}\nh1{font-family:Georgia,'Playfair Display','Times New Roman',serif;color:#FFF9F2;font-size:40px;line-height:1.12;margin:0 4px 6px;font-weight:700}\nh2{color:#571C33;font-size:19px;line-height:1.35;margin:30px 0 8px;padding-left:12px;border-left:4px solid #C99A68}\nh2:first-child{margin-top:6px}p,li{margin:7px 0}ul{padding-left:22px}li::marker{color:#B05C78}\n.card{background:#FFFFFF;border:1px solid #F0D9DE;border-radius:22px;padding:24px 26px 28px;box-shadow:0 18px 44px rgba(87,28,51,.14)}\n.small{color:#EBCBD4;font-size:14px;margin:0 4px}.note{background:#FBE9EF;border:1px solid #EFC7D2;border-radius:14px;padding:12px 16px;margin:16px 0}\na{color:#8E2449;font-weight:700;text-decoration-thickness:1px;text-underline-offset:3px}\nbutton{background:rgba(255,249,242,.14);border:1px solid rgba(255,249,242,.45);color:#FFF9F2;border-radius:999px;padding:9px 18px;font-weight:700;font-size:14.5px;cursor:pointer;font-family:inherit}\nbutton:active{background:rgba(255,249,242,.3)}\n.nav{position:sticky;top:10px;z-index:5;display:flex;gap:8px;flex-wrap:wrap;margin:20px 0 16px;background:rgba(255,249,242,.92);backdrop-filter:blur(8px);border:1px solid #EFD2DA;border-radius:999px;padding:6px;box-shadow:0 8px 24px rgba(87,28,51,.10)}\n.nav a{flex:1;text-align:center;border-radius:999px;padding:9px 10px;text-decoration:none;font-size:14px;color:#571C33;white-space:nowrap}\n.nav a.on{background:#571C33;color:#FFF9F2;box-shadow:0 4px 14px rgba(87,28,51,.35)}\n.foot{margin-top:24px;color:#8A6A70;font-size:14px;text-align:center}\n@media(max-width:560px){body{font-size:16px;padding:20px 12px 40px}h1{font-size:32px}.card{padding:20px 18px 24px;border-radius:18px}.nav a{font-size:12.5px;padding:8px 4px}}\n@media print{body{background:#fff}.nav,button{display:none}.brand,h1,.small{color:#571C33}.card{box-shadow:none;border:none}}</style></head>\n<body><div class=\"wrap\">\n<button onclick=\"history.back()\">&larr; Back</button>\n<p class=\"brand\">Souls &middot; Talk - Connect - Belong</p>\n<h1>Privacy Policy</h1>\n<p class=\"small\">Last updated: 28 December 2026</p>\n<div class=\"nav\"><a class=\"\" href=\"/terms\">Terms & Conditions</a><a class=\"on\" href=\"/privacy\">Privacy Policy</a><a class=\"\" href=\"/refund\">Refund Policy</a></div>\n<div class=\"card\"><h2>1. Overview</h2><p>This Privacy Policy explains what information Souls collects, why we collect it, how we use and protect it, and the choices you have. Souls is an 18+ audio/video social app. By using Souls, you agree to this Policy.</p><h2>2. Information we collect</h2><ul><li><b>Account details:</b> name, mobile number, email address, password (stored in hashed form), date of birth/age, gender, city, language and invite code.</li><li><b>Profile details:</b> avatar, bio, interests, Cravings, availability, online/away/offline presence and last-seen status.</li><li><b>Verification details:</b> live selfie and a frame from the voice-video verification, verification status and admin review result, where verification is required.</li><li><b>Activity details:</b> friend requests, chat messages, call history (who called, type, time, duration and charges), Hearts balance and transactions, gifts sent/received, earnings, streak/reward activity, reports and blocked accounts.</li><li><b>Device and technical details:</b> device/app information needed to run the app, notification (FCM) token, and basic server logs for security and troubleshooting.</li><li><b>Google sign-in details:</b> where you choose Google login, your Google account name, email and account identifier provided by Google.</li><li><b>Withdrawal details:</b> where withdrawal is requested, KYC and bank details you provide for payout verification.</li></ul><h2>3. How we use your information</h2><ul><li>to create and secure your account and verify that you are 18 or older;</li><li>to show your profile in Discover, Nearby (by saved city), Available Souls and Soul Match;</li><li>to connect chat, audio calls, video calls and random calls between users;</li><li>to calculate Hearts charges, female earnings, gifts, rewards and withdrawals;</li><li>to send call, message, friend-request and other app notifications;</li><li>to detect abuse, review reports, block harmful users and keep the community safe;</li><li>to provide support, fix errors, improve the app and comply with law.</li></ul><h2>4. What other users can see</h2><p>Other users may see your first name, avatar, age, gender, city, language, bio, interests, Cravings, verified badge, presence status and last-seen information according to your privacy settings. Your mobile number, email address, date of birth, password, bank details and verification photos are <b>not</b> shown to other users. Please do not share personal contact or financial details in chat or calls.</p><h2>5. Verification photos</h2><p>Verification selfie and video-frame images are used only for identity/age safety review and fraud prevention. They are not shown on your public profile and are accessible only to authorised admin review. Where verification is completed automatically, the images may still be retained for a limited period for safety audit and dispute handling.</p><h2>6. Calls and chat</h2><p>Chat messages are stored on our server so conversations, unread counts, ticks and safety review can work. Audio and video calls are connected between users; Souls does not record your calls. Other users may still misuse screenshots or external recording despite our rules, so please be careful about what you share.</p><h2>7. Location</h2><p>Souls uses the <b>city you select</b> in Create Account or Edit Profile to show Nearby Souls. Souls does not collect continuous live GPS location for this feature. You can change your city in Edit Profile.</p><h2>8. Sharing of information</h2><p>We do <b>not sell</b> your personal data. We share information only as needed with service providers that help us run Souls, such as hosting/database providers, Firebase/Google services for notifications and sign-in, email providers for account emails, and payment/payout partners where payments or withdrawals are processed. We may disclose information where required by law, court order, or to protect users, Souls or the public from harm or fraud.</p><h2>9. Data security</h2><p>We use reasonable technical and organisational measures such as hashed passwords, signed login tokens, access-controlled admin tools and encrypted connections (HTTPS) to protect your information. No system is completely secure, so please keep your password private and use a secure device.</p><h2>10. Data retention and account deletion</h2><p>We keep account and activity information while your account is active and as needed for safety, billing, dispute and legal purposes. You may request account deletion from Profile settings. After admin approval, your profile is removed and personal data is deleted or anonymised, except records we must retain for legal, tax, fraud-prevention or dispute reasons, and limited backup copies that are removed in the normal backup cycle. Unused paid Hearts on deletion are handled under our Refund Policy.</p><h2>11. Your choices and rights</h2><ul><li>edit your name, city, bio, interests and avatar in Edit Profile;</li><li>control audio/video availability, Do Not Disturb, notifications and presence privacy in Settings;</li><li>block or report users at any time;</li><li>request access to, correction of, or deletion of your personal data by contacting us;</li><li>withdraw consent for optional processing, where applicable, without affecting processing already done.</li></ul><h2>12. Children</h2><p>Souls is strictly for users aged 18 and above. We do not knowingly collect data from children. If we learn that an account belongs to a person under 18, we will suspend or delete it.</p><h2>13. Changes to this Policy</h2><p>We may update this Privacy Policy when features, rates or legal requirements change. The updated Policy will be posted in the app with a new “Last updated” date. Continued use of Souls after an update means you accept the updated Policy.</p><h2>14. Contact and grievance</h2><p>For privacy questions, data requests or complaints, contact us at <a href=\"mailto:altairphotographyofficial@gmail.com\">altairphotographyofficial@gmail.com</a> or through Help &amp; Support in the app. We will review and respond within a reasonable time.</p></div>\n<p class=\"foot\">Souls &middot; 18+ only &middot; altairphotographyofficial@gmail.com</p>\n</div>\n<script>window.handleBack=function(){history.back();return true};</script>\n</body></html>\n", "refund": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Refund Policy - Souls</title><style>*{box-sizing:border-box}html{scroll-behavior:smooth}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:linear-gradient(180deg,#571C33 0,#7A2A47 210px,#FFF6EE 211px,#FFF9F2 100%);color:#33202A;margin:0;padding:26px 16px 48px;line-height:1.75;font-size:16.5px;-webkit-font-smoothing:antialiased}\n.wrap{max-width:780px;margin:0 auto}.brand{color:#F3C9D4;letter-spacing:.24em;font-size:12px;font-weight:700;text-transform:uppercase;margin:18px 4px 6px}\nh1{font-family:Georgia,'Playfair Display','Times New Roman',serif;color:#FFF9F2;font-size:40px;line-height:1.12;margin:0 4px 6px;font-weight:700}\nh2{color:#571C33;font-size:19px;line-height:1.35;margin:30px 0 8px;padding-left:12px;border-left:4px solid #C99A68}\nh2:first-child{margin-top:6px}p,li{margin:7px 0}ul{padding-left:22px}li::marker{color:#B05C78}\n.card{background:#FFFFFF;border:1px solid #F0D9DE;border-radius:22px;padding:24px 26px 28px;box-shadow:0 18px 44px rgba(87,28,51,.14)}\n.small{color:#EBCBD4;font-size:14px;margin:0 4px}.note{background:#FBE9EF;border:1px solid #EFC7D2;border-radius:14px;padding:12px 16px;margin:16px 0}\na{color:#8E2449;font-weight:700;text-decoration-thickness:1px;text-underline-offset:3px}\nbutton{background:rgba(255,249,242,.14);border:1px solid rgba(255,249,242,.45);color:#FFF9F2;border-radius:999px;padding:9px 18px;font-weight:700;font-size:14.5px;cursor:pointer;font-family:inherit}\nbutton:active{background:rgba(255,249,242,.3)}\n.nav{position:sticky;top:10px;z-index:5;display:flex;gap:8px;flex-wrap:wrap;margin:20px 0 16px;background:rgba(255,249,242,.92);backdrop-filter:blur(8px);border:1px solid #EFD2DA;border-radius:999px;padding:6px;box-shadow:0 8px 24px rgba(87,28,51,.10)}\n.nav a{flex:1;text-align:center;border-radius:999px;padding:9px 10px;text-decoration:none;font-size:14px;color:#571C33;white-space:nowrap}\n.nav a.on{background:#571C33;color:#FFF9F2;box-shadow:0 4px 14px rgba(87,28,51,.35)}\n.foot{margin-top:24px;color:#8A6A70;font-size:14px;text-align:center}\n@media(max-width:560px){body{font-size:16px;padding:20px 12px 40px}h1{font-size:32px}.card{padding:20px 18px 24px;border-radius:18px}.nav a{font-size:12.5px;padding:8px 4px}}\n@media print{body{background:#fff}.nav,button{display:none}.brand,h1,.small{color:#571C33}.card{box-shadow:none;border:none}}</style></head>\n<body><div class=\"wrap\">\n<button onclick=\"history.back()\">&larr; Back</button>\n<p class=\"brand\">Souls &middot; Talk - Connect - Belong</p>\n<h1>Refund Policy</h1>\n<p class=\"small\">Last updated: 28 December 2026</p>\n<div class=\"nav\"><a class=\"\" href=\"/terms\">Terms & Conditions</a><a class=\"\" href=\"/privacy\">Privacy Policy</a><a class=\"on\" href=\"/refund\">Refund Policy</a></div>\n<div class=\"card\"><h2>1. Overview</h2><p>This Refund Policy explains when Hearts purchases, call charges and female earnings can or cannot be refunded. It forms part of our Terms &amp; Conditions.</p><h2>2. Call, message and gift charges</h2><ul><li>Hearts are charged only after a call connects. Missed, rejected or unanswered calls are not charged.</li><li>A male user's first call deduction is made after 15 seconds of a connected call and then for each following minute. Calls ending within 15 seconds are not charged.</li><li>Charges for successfully connected calls, sent messages/stickers and successfully sent gifts are <b>non-refundable</b>, except for a verified wrong charge under Section 5.</li></ul><h2>3. Unused Hearts — general refund</h2><p>Unused paid Hearts from a purchase may be refunded to the original payment method if you contact Help &amp; Support within <b>7 days of purchase</b> and the Hearts remain unused. After 7 days, unused paid Hearts normally remain available for use in the app until they expire under Section 4, except for the account-deletion refund in Section 6.</p><h2>4. Hearts expiry — 6 months</h2><p>Paid Hearts must be used within <b>6 months from the date of purchase</b>. Paid Hearts unused after 6 months <b>expire and are forfeited</b> and will not be refunded, except where applicable law requires otherwise. Free, bonus, reward or promotional Hearts may expire sooner as shown in the app or offer details and are not refundable.</p><h2>5. Wrong charge</h2><p>If you believe you were charged for a call that did not connect, or charged twice for the same call, contact Help &amp; Support within 7 days with the date, time and call details. Verified wrong charges will be returned as Hearts or refunded to the original payment method.</p><h2>6. Account deletion — unused paid Hearts refund</h2><p>If you delete your Souls account, any <b>unused paid Hearts</b> remaining in your account will be refunded to the original payment method within <b>7 days (1 week) after your deletion request is approved</b>, subject to all of the following conditions:</p><ul><li>the Hearts were purchased by you through Souls and are still unused and unexpired at the time of deletion approval;</li><li>the refund is made only to the original payment method/account used for purchase;</li><li>free, bonus, promotional, streak, invite, gift or reward Hearts, and female earnings, are not refundable under this section;</li><li>Hearts already used for calls, messages, stickers or gifts, and Hearts that have already expired, are not refundable;</li><li>the account is not suspended or under review for fraud, abuse, fake accounts, chargeback or violation of our Terms; where such a review is pending, the refund may be held until the review is completed;</li><li>identity and purchase verification may be required before the refund is processed.</li></ul><p>Bank and payment-provider processing may take additional time after we initiate the refund.</p><h2>7. Female earnings</h2><p>Earnings credited for completed eligible calls and gifts are not reversed except for fraud, abuse, fake/self calls, chargeback or a verified billing error. Withdrawal is subject to the minimum amount shown in the app (currently ₹50), KYC verification and valid bank details.</p><h2>8. How to request a refund</h2><p>Contact Help &amp; Support in the app or email <a href=\"mailto:altairphotographyofficial@gmail.com\">altairphotographyofficial@gmail.com</a> with your registered mobile number/email, purchase date, amount and reason. Please do not share your password, OTP or full card details with anyone.</p></div>\n<p class=\"foot\">Souls &middot; 18+ only &middot; altairphotographyofficial@gmail.com</p>\n</div>\n<script>window.handleBack=function(){history.back();return true};</script>\n</body></html>\n"};
 const server=http.createServer((req,res)=>{
- let body='';req.on('data',c=>{body+=c;if(body.length>1048576)req.destroy()});req.on('end',async()=>{
+ const _chunks=[];let _blen=0;req.on('data',c=>{_blen+=c.length;if(_blen>1048576){req.destroy();return}_chunks.push(c)});req.on('end',async()=>{const body=Buffer.concat(_chunks).toString('utf8');
   if(req.method==='OPTIONS')return send(res,200,{});
-  let d={};try{d=JSON.parse(body||'{}')}catch(e){}
+  let d={};try{d=JSON.parse(body||'{}')}catch(e){}if(!d||typeof d!=='object'||Array.isArray(d))d={};
   const url=req.url.split('?')[0],me=auth(req);
   try{
   const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/wallet/withdraw','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout','/delete-account','/verification/submit'];
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
+  if(me&&_authRoutes.includes(url)&&url!=='/logout'){const _meU=await getUser(me);
+    if(!_meU)return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
+    if(_meU.account_status==='suspended')return send(res,403,{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true,session_expired:true});
+    if(_meU.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true,session_expired:true});
+    if(_meU.account_status==='delete_requested')return send(res,403,{error:'Delete request pending Admin approval.',delete_requested:true,session_expired:true});}
+  if(url.startsWith('/admin/')&&url!=='/admin'&&!rateLimit('admin:'+clientIp(req),120,60000))return send(res,429,{error:'Too many requests. Please wait a minute.'});
   if(url==='/terms'||url==='/privacy'||url==='/refund'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(LEGAL_PAGES[url.slice(1)])}
   if(url==='/health'){let n=pg?(await q('SELECT count(*) c FROM soul_users'))[0].c:db.users.length;
     return send(res,200,{ok:true,app:'Soul',db:pg?'postgresql':'json',users:Number(n),fcm:!!(await getFcmSa()),google:!!(await googleWebClientId()),email:!!(await emailConfig()),email_provider:(await emailConfig()||{}).provider||'',email_from_domain:emailFromDomain(await emailConfig())})}
@@ -372,13 +390,14 @@ const server=http.createServer((req,res)=>{
     if(!['Male','Female'].includes(prof.gender))return send(res,400,{error:'Select gender'});
     prof.age=parseInt(prof.age,10);
     if(!prof.age||prof.age<18)return send(res,400,{error:'You must be 18 or older'});
+    if(prof.dob){const _bd=new Date(prof.dob);if(!isNaN(_bd.getTime())){const _now=new Date();let _da=_now.getFullYear()-_bd.getFullYear();if(_now.getMonth()<_bd.getMonth()||(_now.getMonth()===_bd.getMonth()&&_now.getDate()<_bd.getDate()))_da--;if(_da<18)return send(res,400,{error:'You must be 18 or older'});prof.age=_da}}
     if(prof.age>100)return send(res,400,{error:'Enter a valid age'});
     if(users.find(x=>normPhone(x.phone)===prof.phone))
       return send(res,409,{error:'This mobile number is already registered. Please log in.',existing:true,existing_field:'phone'});
     const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
-    u={id:Date.now()+'',name:prof.name,phone:prof.phone,email:g.email,google_sub:g.sub,
+    u={id:newId(),name:prof.name,phone:prof.phone,email:g.email,google_sub:g.sub,
      pass:hashNew(crypto.randomBytes(24).toString('hex')),gender:prof.gender,lang:String(prof.lang||'Tamil').slice(0,40),city:cleanCity(prof.city),bio:'',photo:_avOk(prof.photo)?prof.photo:(_avOk(prof.avatar)?prof.avatar:''),interests:'',age:prof.age,
-     dob:prof.dob||((new Date().getFullYear()-prof.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,
+     dob:prof.dob||((new Date().getFullYear()-prof.age)+'-01-01'),avail:'',coins:50,earn:0,earn_lifetime:0,at:Date.now(),reset_code:'',reset_at:0,
      avatar:_avOk(prof.avatar)?prof.avatar:'',verify_status:verificationDecision(prof.verification,prof.verified).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};
     u.invite_code=makeInviteCode(u);
     if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,google_sub,city) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)',
@@ -397,34 +416,36 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{exists:true,field:_byPhone?'phone':'email',account_gender:u.gender||'',has_google:!!u.google_sub,email_masked:maskEmail(u.email),
       message:'Account found. Enter your password to log in.'})}
   if(url==='/register'){
+    if(!rateLimit('register:'+clientIp(req),60,3600000))return send(res,429,{error:'Too many sign-up attempts. Please try again later.'});
     const users=await authUsers();
-    d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone);d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(d.phone.length!==10)return send(res,400,{error:'Enter a 10-digit mobile number'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female','Transgender'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
+    d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone);d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(d.phone.length!==10)return send(res,400,{error:'Enter a 10-digit mobile number'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(d.dob){const _bd=new Date(d.dob);if(isNaN(_bd.getTime()))return send(res,400,{error:'Enter a valid date of birth'});const _now=new Date();let _da=_now.getFullYear()-_bd.getFullYear();if(_now.getMonth()<_bd.getMonth()||(_now.getMonth()===_bd.getMonth()&&_now.getDate()<_bd.getDate()))_da--;if(_da<18)return send(res,400,{error:'You must be 18 or older'});d.age=_da}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
+    const _avOk2=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));d.avatar=_avOk2(d.avatar)?d.avatar:'';d.photo=_avOk2(d.photo)?d.photo:d.avatar;d.lang=String(d.lang||'Tamil').slice(0,40);d.interests=String(d.interests||'').slice(0,300);
     const _phoneOwner=users.find(x=>normPhone(x.phone)===d.phone);
     if(_phoneOwner)return send(res,409,{error:'This mobile number is already registered. Please log in.',existing:true,existing_field:'phone'});
     const _emailOwner=users.find(x=>d.email&&String(x.email||'').trim().toLowerCase()===d.email);
     if(_emailOwner)return send(res,409,{error:'This email is already registered. Use a different email or log in.',existing:true,existing_field:'email'});
-    const u={id:Date.now()+'',name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
+    const u={id:newId(),name:d.name,phone:d.phone,email:(d.email||'').toLowerCase(),
      pass:hashNew(d.password||''),gender:d.gender||'',lang:d.lang||'Tamil',city:cleanCity(d.city),bio:'',photo:d.photo||'',
-     interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:verificationDecision(d.verification,d.verified).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
+     interests:d.interests||'',age:d.age,dob:d.dob||((new Date().getFullYear()-d.age)+'-01-01'),avail:'',coins:50,earn:0,earn_lifetime:0,at:Date.now(),reset_code:'',reset_at:0,avatar:d.avatar||'',verify_status:verificationDecision(d.verification,d.verified).status,voice_score:null,voice_pitch:null,invite_code:'',invited_by:'',free_video_mins:0};u.invite_code=makeInviteCode(u);
     if(pg)await q('INSERT INTO soul_users(id,name,phone,pass,gender,lang,bio,coins,earn,at,email,photo,interests,dob,avail,avatar,verify_status,voice_score,voice_pitch,invite_code,invited_by,free_video_mins,age,city) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)',
       [u.id,u.name,u.phone,u.pass,u.gender,u.lang,u.bio,u.coins,u.earn,u.at,u.email,u.photo,u.interests,u.dob,u.avail,u.avatar,u.verify_status,u.voice_score,u.voice_pitch,u.invite_code,u.invited_by,u.free_video_mins,u.age,u.city]);
     else db.users.push(u);
     await saveVerification(u,verificationDecision(d.verification,d.verified));
     const invCode=String(d.invite_code||'').trim().toUpperCase();
     if(invCode){const inviter=users.find(x=>(x.invite_code||makeInviteCode(x))===invCode);
-      if(inviter&&inviter.id!==u.id){u.invited_by=inviter.id;await saveUser(u);
+      if(inviter&&inviter.id!==u.id&&(!inviter.account_status||inviter.account_status==='active')){u.invited_by=inviter.id;await saveUser(u);
         if(inviter.gender==='Male'){inviter.free_video_mins=Number(inviter.free_video_mins||0)+5;
-          const t={id:Date.now()+'inv',user_id:inviter.id,kind:'invite_reward',coins:0,rupees:0,note:'5 min free video call',at:Date.now()};
+          const t={id:newId('inv'),user_id:inviter.id,kind:'invite_reward',coins:0,rupees:0,note:'5 min free video call',at:Date.now()};
           if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
           await notify(inviter.id,'🎁 Invite reward: 5 minutes free video call added')}
-        else{inviter.earn=Number(inviter.earn||0)+20;
-          const t={id:Date.now()+'inv',user_id:inviter.id,kind:'invite_earning',coins:0,rupees:20,note:'Invite reward',at:Date.now()};
+        else{inviter.earn=Number(inviter.earn||0)+20;inviter.earn_lifetime=Math.max(Number(inviter.earn_lifetime||0),Number(inviter.earn||0)-20)+20;
+          const t={id:newId('inv'),user_id:inviter.id,kind:'invite_earning',coins:0,rupees:20,note:'Invite reward',at:Date.now()};
           if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t);
           await notify(inviter.id,'🎁 Invite reward: ₹20 added to your earnings')}
         await saveUser(inviter)}}
     await logActivity(u.id,'register','New account');
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
-  if(url==='/login'){const users=await authUsers();
+  if(url==='/login'){if(!rateLimit('login:'+clientIp(req)+':'+String(d.phone||d.email||d.id||'').toLowerCase(),12,600000))return send(res,429,{error:'Too many login attempts. Please wait 10 minutes.'});const users=await authUsers();
     const lid=String(d.phone||d.email||d.id||'').trim().toLowerCase();if(!lid||!d.password)return send(res,400,{error:'Enter mobile/email and password'});const _lp=normPhone(lid);
     const _matches=users.filter(x=>(_lp&&normPhone(x.phone)===_lp)||String(x.email||'').trim().toLowerCase()===lid);
     if(!_matches.length)return send(res,404,{error:'Account not found. Please sign up.',notfound:true});
@@ -437,17 +458,18 @@ const server=http.createServer((req,res)=>{
     await logActivity(u.id,'login','Password login');
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
+    if(!rateLimit('forgot:'+clientIp(req)+':'+String(d.email||d.phone||d.id||'').toLowerCase(),5,3600000))return send(res,429,{error:'Too many code requests. Please try again later.'});
     const users=await authUsers();
     const _fid=String(d.email||d.phone||d.id||'').trim().toLowerCase();const _fp=normPhone(_fid);
     const _matches=users.filter(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
-    const u=_matches.find(x=>x.email&&x.account_status!=='deleted')||_matches[0];
+    const u=_matches.find(x=>x.email&&x.account_status!=='deleted'&&x.account_status!=='delete_requested');
     if(!u||!u.email)return send(res,404,{error:'No account found for this mobile number or email.'});
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true});
     const code=String(crypto.randomInt(100000,1000000));
     u.reset_code=code;u.reset_at=Date.now();await saveUser(u);
     const sent=await sendEmail(u.email,'Souls password reset code',
       'Hello '+u.name+',\n\nYour Souls password reset code is: '+code+'\n\nEnter this code in Forgot Password. It expires in 30 minutes.\n\n- Souls Team');
-    const emailed=!!(sent&&sent.ok);
+    const emailed=!!(sent&&sent.ok);if(!emailed){u.reset_code='';u.reset_at=0;await saveUser(u)}delete _resetTries[u.id];
     return send(res,emailed?200:503,{ok:emailed,emailed,email_masked:maskEmail(u.email),expires_minutes:30,
       error:emailed?undefined:'Code could not be sent to your email. Please try again later or use Continue with Google.',
       code:emailed?undefined:(sent&&sent.error)||'email_send_failed',
@@ -457,20 +479,34 @@ const server=http.createServer((req,res)=>{
     const _fid=String(d.email||d.phone||d.id||'').trim().toLowerCase();const _fp=normPhone(_fid);
     const _matches=users.filter(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
     const _code=String(d.code||'').trim();
+    const _target=_matches[0];
+    if(_target){_resetTries[_target.id]=(_resetTries[_target.id]||0)+1;
+      if(_resetTries[_target.id]>5){_target.reset_code='';_target.reset_at=0;await saveUser(_target);delete _resetTries[_target.id];
+        return send(res,429,{error:'Too many wrong codes. Tap Send Code and try again.'})}}
     const u=_matches.find(x=>x.reset_code&&String(x.reset_code)===_code&&Date.now()-Number(x.reset_at)<=30*60000);
     if(!u)return send(res,400,{error:'Code is wrong or expired. Tap Send Code and try again.'});
+    delete _resetTries[u.id];
     if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password must be at least 6 characters.'});
     u.pass=hashNew(d.password);u.reset_code='';u.reset_at=0;await saveUser(u);
     return send(res,200,{ok:true,message:'Password changed. Please log in.'})}
-  if(url==='/logout'&&me){await logActivity(me,'logout','Logout');presenceMem[me]={state:'background',at:Date.now()};const u=await getUser(me);if(u){u.presence_state='background';u.last_seen=Date.now();await saveUser(u)}return send(res,200,{ok:true})}
-  if(url==='/delete-account'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});u.account_status='delete_requested';u.avail='off';await saveUser(u);await logActivity(me,'delete_request','Delete request sent by user');return send(res,200,{ok:true,delete_requested:true})}
+  if(url==='/logout'&&me){await logActivity(me,'logout','Logout');presenceMem[me]={state:'offline',at:Date.now()};
+    waiting.audio=waiting.audio.filter(id=>id!==me);waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];delete pendingCalls[me];
+    const u=await getUser(me);if(u){u.presence_state='offline';u.last_seen=Date.now();u.avail='off';await saveUser(u);
+     try{if(pg)await q('UPDATE soul_users SET fcm_token=NULL WHERE id=$1',[me]);else u.fcm_token=''}catch(e){}}
+    broadcastPresence(me);return send(res,200,{ok:true})}
+  if(url==='/delete-account'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});u.account_status='delete_requested';u.avail='off';u.presence_state='offline';presenceMem[me]={state:'offline',at:Date.now()};waiting.audio=waiting.audio.filter(id=>id!==me);waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];delete pendingCalls[me];await saveUser(u);broadcastPresence(me);await logActivity(me,'delete_request','Delete request sent by user');return send(res,200,{ok:true,delete_requested:true})}
   if(url==='/wallet/withdraw'&&me){
+    if(_locks['wd:'+me])return send(res,409,{error:'One withdraw request is already pending with Admin. Please wait for approval.'});
+    _locks['wd:'+me]=true;
+    try{return await handleWithdraw(req,res,d,me)}finally{delete _locks['wd:'+me]}}
+  async function handleWithdraw(req,res,d,me){
     const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     if(u.gender!=='Female')return send(res,403,{error:'Withdraw is available for female earnings only'});
     const method=String(d.method||'upi').toLowerCase();
     if(method!=='upi')return send(res,400,{error:'Only UPI withdraw is supported here'});
     const upi=String(d.upi_id||'').trim();
     if(!/^[A-Za-z0-9._-]{2,}@[A-Za-z][A-Za-z0-9.-]{1,}$/.test(upi))return send(res,400,{error:'Enter a valid UPI ID (example: name@okhdfcbank)'});
+    if(Math.abs(Number(d.amount||0)*100-Math.round(Number(d.amount||0)*100))>0.001)return send(res,400,{error:'Enter a valid amount'});
     const amount=Math.round(Number(d.amount||0)*100)/100;
     if(!(amount>0))return send(res,400,{error:'Enter the withdrawal amount'});
     if(amount<50)return send(res,400,{error:'Minimum withdraw ₹50'});
@@ -490,28 +526,34 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{ok:true,withdrawal:{id:w.id,amount,status:'pending'},earn:Number(u.earn||0)})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     return send(res,200,{user:pub(u,true,null,true)})}
-  if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls'].includes(d.state)?d.state:'inapp';const at=Date.now();
+  if(url==='/presence'&&me){const st=['background','inapp','live','chat','souls','offline'].includes(d.state)?d.state:'inapp';const at=Date.now();
     presenceMem[me]={state:st,at};const u=await getUser(me);if(u){u.presence_state=st;u.last_seen=at;
      if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
      if(['everyone','friends','nobody'].includes(d.presence_privacy))u.presence_privacy=d.presence_privacy;
      if([1,2,5,10].includes(Number(d.away_after_min)))u.away_after_min=Number(d.away_after_min);
-     await saveUser(u)}
+     if(pg)await q('UPDATE soul_users SET presence_state=$1,last_seen=$2,manual_status=$3,presence_privacy=$4,away_after_min=$5 WHERE id=$6',[st,at,u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),me]);
+     else await saveUser(u)}
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);
     if(d.name!==undefined){const _n=String(d.name||'').trim().slice(0,60);if(_n.length<3)return send(res,400,{error:'Enter your name'});u.name=_n}if(d.lang!==undefined)u.lang=String(d.lang||'Tamil').slice(0,40);
-    if(d.city!==undefined)u.city=cleanCity(d.city);u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined)u.cravings=Array.isArray(d.cravings)?d.cravings.join(','):String(d.cravings||'');
+    if(d.city!==undefined)u.city=cleanCity(d.city);u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined){const _foods=['pizza','burger','fries','hotdog','sandwich','taco','burrito','sushi','ramen','pasta','salad','soup','steak','chicken','shrimp','dumpling','curry','biryani','dosa','pancakes','waffle','donut','cupcake','cake','cookie','chocolate','candy','lollipop','icecream','sundae','pudding','pie','croissant','pretzel','popcorn','cheese','egg','bacon','avocado','strawberry','mango','banana','apple','grapes','watermelon','pineapple','coffee','bubbletea','juice','milkshake'];
+     const _cr=(Array.isArray(d.cravings)?d.cravings:String(d.cravings||'').split(',')).map(x=>String(x).trim().toLowerCase()).filter(Boolean);
+     if(_cr.length>5||_cr.some(x=>!_foods.includes(x)))return send(res,400,{error:'Maximum 5 valid Cravings only'});
+     u.cravings=_cr.join(',')}
     if(d.bio!==undefined)u.bio=String(d.bio||'').slice(0,300);if(d.interests!==undefined)u.interests=String(d.interests||'').slice(0,300);const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
-    if(d.photos!==undefined){if(!Array.isArray(d.photos)||d.photos.length>2)return send(res,400,{error:'Maximum 2 profile photos only'});
+    if(d.photos!==undefined){if(!Array.isArray(d.photos)||d.photos.length>1)return send(res,400,{error:'Maximum 1 profile photo only'});
      const _ph=cleanProfilePhotos(d.photos);if(_ph.length!==d.photos.length)return send(res,400,{error:'Photo is too large. Please choose a smaller photo.'});
      const _oldPh=cleanProfilePhotos(u.profile_photos);
      u.profile_photos=JSON.stringify(_ph);
      if(JSON.stringify(_oldPh)!==JSON.stringify(_ph)){
-      const _checks=Array.isArray(d.photo_checks)?d.photo_checks.slice(0,2):[];
+      const _checks=Array.isArray(d.photo_checks)?d.photo_checks.slice(0,1):[];
       u.profile_photo_checks=JSON.stringify(_checks.map(c=>({status:['approved','pending'].includes(c&&c.status)?c.status:'pending',faces:Number(c&&c.faces)||0,score:Number(c&&c.score)||0,reason:String((c&&c.reason)||'').slice(0,80)})));
       u.profile_photo_status=!_ph.length?'':(_checks.length===_ph.length&&_checks.every(c=>c&&c.status==='approved'&&Number(c.faces)===1)?'approved':'pending');
      }}
-    if(d.photo!==undefined&&(_avOk(d.photo)||cleanProfilePhotos([d.photo]).length))u.photo=d.photo;
-    if(d.avatar!==undefined&&_avOk(d.avatar))u.avatar=d.avatar;if(d.avail!==undefined){if(!['','off','audio','video','audio/video'].includes(String(d.avail).toLowerCase()))return send(res,400,{error:'Invalid availability'});u.avail=String(d.avail).toLowerCase()}if(d.dnd_until!==undefined)u.dnd_until=Number(d.dnd_until||0);
+    if(d.photo!==undefined&&(_avOk(d.photo)||cleanProfilePhotos([d.photo]).length)){
+      if(String(d.photo).startsWith('data:image/')&&cleanProfilePhotos(u.profile_photos)[0]!==d.photo&&u.photo!==d.photo)u.profile_photo_status='pending';
+      u.photo=d.photo}
+    if(d.avatar!==undefined&&_avOk(d.avatar))u.avatar=d.avatar;if(d.avail!==undefined){if(!['','off','audio','video','audio/video'].includes(String(d.avail).toLowerCase()))return send(res,400,{error:'Invalid availability'});u.avail=String(d.avail).toLowerCase()}if(d.dnd_until!==undefined)u.dnd_until=Math.min(Number(d.dnd_until||0),Date.now()+24*3600000);
     if(['auto','online','away','busy'].includes(d.manual_status))u.manual_status=d.manual_status;
     if(['everyone','friends','nobody'].includes(d.presence_privacy))u.presence_privacy=d.presence_privacy;
     if([1,2,5,10].includes(Number(d.away_after_min)))u.away_after_min=Number(d.away_after_min);
@@ -530,7 +572,7 @@ const server=http.createServer((req,res)=>{
     users.sort((a,b)=>((b.gender!==meU.gender)-(a.gender!==meU.gender))||(b.at-a.at));
     const top=users.slice(0,50),out=[];for(const x of top)out.push(pub(x,false,await presenceForViewer(x,me)));
     return send(res,200,{users:out})}
-  if(url==='/friends/request'&&me){if(!d.to||String(d.to)===String(me))return send(res,400,{error:'Invalid friend'});const _tu=await getUser(d.to);if(!_tu||_tu.account_status==='suspended'||_tu.account_status==='deleted')return send(res,404,{error:'Soul account illa'});const _blocked=pg?(await q('SELECT 1 FROM soul_blocks WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])).length:db.blocks.some(b=>(b.a===me&&b.b===d.to)||(b.a===d.to&&b.b===me));if(_blocked)return send(res,403,{error:'Blocked'});
+  if(url==='/friends/request'&&me){if(!d.to||String(d.to)===String(me))return send(res,400,{error:'Invalid friend'});const _tu=await getUser(d.to);if(!_tu||_tu.account_status==='suspended'||_tu.account_status==='deleted'||_tu.account_status==='delete_requested')return send(res,404,{error:'Soul account illa'});const _blocked=pg?(await q('SELECT 1 FROM soul_blocks WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])).length:db.blocks.some(b=>(b.a===me&&b.b===d.to)||(b.a===d.to&&b.b===me));if(_blocked)return send(res,403,{error:'Blocked'});
     if(pg)await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO NOTHING',[me,d.to,'pending',Date.now()]);
     else if(!db.friends.find(f=>f.a===me&&f.b===d.to))db.friends.push({a:me,b:d.to,status:'pending',at:Date.now()});
     const meU=await getUser(me);await notify(d.to,'🤝 '+meU.name+' friend request anuppinaanga');
@@ -586,7 +628,7 @@ const server=http.createServer((req,res)=>{
     const packs={25:50,50:100,100:200,200:410,500:1050,1000:2200}; /* Rs.50 = 100 Hearts, bonus packs same % */
     const coins=packs[d.rupees];if(!coins)return send(res,400,{error:'Invalid pack'});
     const u=await getUser(me);u.coins=Number(u.coins)+coins;await saveUser(u);
-    const t={id:Date.now()+'',user_id:me,kind:'recharge',coins,rupees:d.rupees,note:'demo',at:Date.now()};
+    const t={id:newId(),user_id:me,kind:'recharge',coins,rupees:d.rupees,note:'demo',at:Date.now()};
     if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,me,t.kind,coins,d.rupees,'demo',t.at]);
     else db.txns.push(t);
     await logActivity(me,'purchase','Heart pack Rs.'+d.rupees+' ('+coins+' Hearts)');
@@ -601,7 +643,8 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{txns:list})}
   if(url==='/call/find'&&me){
     const kind=d.kind==='video'?'video':'audio',cost=maleHeartsRate(kind);
-    const u=await getUser(me);
+    const u=await getUser(me);sweepStaleCalls();
+    if(Object.values(calls).some(c=>c.a===me||c.b===me))return send(res,403,{error:'Unavailable',unavailable:true});
     // female souls earn, no coin check for female
     if(u.gender==='Male'&&u.coins<cost&&!(kind==='video'&&Number(u.free_video_mins||0)>0))return send(res,402,{error:'Hearts pathaadhu. Recharge pannunga ♥'});
     let peer=null;
@@ -609,7 +652,9 @@ const server=http.createServer((req,res)=>{
       if(peer===me)return send(res,400,{error:'Ungalukke call panna mudiyaadhu'});
       const peerU=await getUser(peer);
       if(!peerU)return send(res,404,{error:'Soul account illa'});
-      if(peerU.account_status==='suspended'||peerU.account_status==='deleted')return send(res,403,{error:'Unavailable',unavailable:true});if(Object.values(calls).some(c=>c.a===peer||c.b===peer))return send(res,403,{error:'Unavailable',unavailable:true});
+      if(peerU.account_status==='suspended'||peerU.account_status==='deleted'||peerU.account_status==='delete_requested')return send(res,403,{error:'Unavailable',unavailable:true});
+      if((u.gender==='Male')===(peerU.gender==='Male'))return send(res,403,{error:'Unavailable',unavailable:true});
+      if(await isBlockedPair(me,peer))return send(res,403,{error:'Unavailable',unavailable:true});if(Object.values(calls).some(c=>c.a===peer||c.b===peer))return send(res,403,{error:'Unavailable',unavailable:true});
       if(!availAllows(peerU,kind))return send(res,403,{error:'She is unavailable for '+kind+' call right now',unavailable:true});
       if(isBusyUser(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
       if(presenceOfUser(peerU)==='offline'&&!canRingOutside(peerU))return send(res,403,{error:'Unavailable',unavailable:true});
@@ -624,50 +669,56 @@ const server=http.createServer((req,res)=>{
          female. Audio<->Video cross match kedayaadhu. Queue-la illadha
          online/Live yaarukum ring pogaadhu. */
       const all=await allUsers();const byId={};all.forEach(x=>byId[x.id]=x);
-      const opp=x=>x&&x.account_status!=='suspended'&&x.account_status!=='deleted'&&((u.gender==='Male')!==(x.gender==='Male'));
+      const opp=x=>x&&x.account_status!=='suspended'&&x.account_status!=='deleted'&&x.account_status!=='delete_requested'&&((u.gender==='Male')!==(x.gender==='Male'));
+      const _blockedIds=new Set(pg?(await q('SELECT a,b FROM soul_blocks WHERE a=$1 OR b=$1',[me])).map(r=>String(r.a===me?r.b:r.a)):db.blocks.filter(x=>x.a===me||x.b===me).map(x=>String(x.a===me?x.b:x.a)));
       const exclude=new Set((Array.isArray(d.exclude)?d.exclude:[]).slice(-5).map(String));
       /* kind maathina pazhaya kind queue-la irundhu remove */
       const otherKind=kind==='audio'?'video':'audio';
       waiting[otherKind]=waiting[otherKind].filter(id=>id!==me);
       ['audio','video'].forEach(k=>{waiting[k]=waiting[k].filter(id=>Date.now()-(waitingAt[id]||0)<50000&&byId[id]&&!Object.values(calls).some(c=>c.a===id||c.b===id))});
-      const idx=waiting[kind].findIndex(id=>id!==me&&!exclude.has(String(id))&&opp(byId[id])&&availAllows(byId[id],kind)&&['available','away'].includes(presenceOfUser(byId[id]))&&!Object.values(calls).some(c=>c.a===id||c.b===id));
+      const idx=waiting[kind].findIndex(id=>id!==me&&!_blockedIds.has(String(id))&&!exclude.has(String(id))&&opp(byId[id])&&availAllows(byId[id],kind)&&['available','away'].includes(presenceOfUser(byId[id]))&&!Object.values(calls).some(c=>c.a===id||c.b===id));
       if(idx>=0)peer=waiting[kind].splice(idx,1)[0];
       /* Queue-la illana yaarukum ring pogaadhu: online/Live ellarukum call
          poga koodadhu. Opposite side adhe kind-la Go Random / Random click
          panni queue-la vandha mattum dhaan match aagum. Illana searching. */}
-    if(peer){delete waitingAt[peer];delete waitingAt[me];const callId=Date.now()+'';
-      calls[callId]={a:me,b:peer,kind,random:!d.to,started:Date.now(),charged:0,answered:false,lastAlive:Date.now()};
+    if(peer){delete waitingAt[peer];delete waitingAt[me];const callId=newId('c');
+      calls[callId]={_id:callId,a:me,b:peer,kind,random:!d.to,started:Date.now(),charged:0,answered:false,lastAlive:Date.now()};
       pendingCalls[peer]={type:'call_matched',callId,peer:me,kind,random:!d.to,initiator:false,from_name:u.name,at:Date.now()};
       const delivered=push(peer,pendingCalls[peer]);
       let fcm=false;const peerU=await getUser(peer);
       if(d.to){/* FCM ring direct call-ku mattum. Random queue match rendu
          perum searching screen-la irupaanga — WS/poll-la direct connect. */
-        fcm=await sendFcmCall(peerU,{type:'incoming_call',callId,peer:me,kind,from_name:u.name,at:pendingCalls[peer].at})}
+        if(!delivered||needsFcm(peerU))fcm=await sendFcmCall(peerU,{type:'incoming_call',callId,peer:me,kind,from_name:u.name,at:pendingCalls[peer].at})}
       broadcastPresence(me);broadcastPresence(peer);
       return send(res,200,{matched:true,callId,peer,kind,initiator:true,ringing:true,delivered,fcm})}
     if(!waiting[kind].includes(me))waiting[kind].push(me);waitingAt[me]=Date.now();
     return send(res,200,{matched:false,waiting:true})}
-  if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<30000?p:null})}
+  if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<60000?p:null})}
   if(url==='/call/cancel'&&me){waiting.audio=waiting.audio.filter(id=>id!==me);
     waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];
     for(const id in calls){const c=calls[id];if(!c.answered&&(c.a===me||c.b===me)){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(c.a===me?c.b:c.a,{type:'call_ended',callId:id});broadcastPresence(c.a);broadcastPresence(c.b)}}
     return send(res,200,{ok:true})}
-  if(url==='/call/signal'&&me){const _c=Object.values(calls).find(c=>(c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to));if(_c)_c.lastAlive=Date.now();if(d.kind==='accept'){delete pendingCalls[me];if(_c&&!_c.answered){_c.answered=true;_c.answeredAt=Date.now()}}push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
+  if(url==='/call/signal'&&me){const _c=Object.values(calls).find(c=>(c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to));if(!_c)return send(res,404,{error:'call not found'});_c.lastAlive=Date.now();if(d.kind==='accept'){delete pendingCalls[me];if(_c&&!_c.answered){_c.answered=true;_c.answeredAt=Date.now()}}push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
     return send(res,200,{ok:true})}
   if(url==='/call/charge'&&me){
     const c=calls[d.callId];if(!c)return send(res,404,{error:'call not found'});if(c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
-    c.lastAlive=Date.now();if(!c.answered){c.answered=true;c.answeredAt=c.answeredAt||Date.now()}
+    c.lastAlive=Date.now();if(!c.answered){const u0=await getUser(me);return send(res,200,{ok:true,charged:0,coins:u0.coins,earn:Number(u0.earn||0),mins:0,earn_amount:0,answered:false})}
     const settled=await settleCallBilling(c);
     const u=await getUser(me);return send(res,200,{ok:true,charged:settled.due,coins:u.coins,earn:Number(u.earn||0),mins:settled.mins,earn_amount:settled.earnTotal})}
   if(url==='/call/end'&&me){let c=calls[d.callId];
-    if(!c){for(const id in calls){const x=calls[id];if(x.a===me||x.b===me){delete calls[id];delete pendingCalls[x.a];delete pendingCalls[x.b];push(x.a===me?x.b:x.a,{type:'call_ended',callId:id});broadcastPresence(x.a);broadcastPresence(x.b)}}return send(res,200,{ok:true})}
+    if(c&&c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
+    if(!c){for(const id in calls){const x=calls[id];if(x.a===me||x.b===me){delete calls[id];delete pendingCalls[x.a];delete pendingCalls[x.b];
+      if(x.answered){try{await settleCallBilling(x)}catch(e){}
+        try{const log={id:newId(),a:x.a,b:x.b,kind:x.kind,status:'completed',at:Date.now(),hearts_deducted:x.charged||0,earn_amount:Number(x.earnPaid||0)};
+         if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);else db.calllogs.push(log)}catch(e){}}
+      push(x.a===me?x.b:x.a,{type:'call_ended',callId:id});broadcastPresence(x.a);broadcastPresence(x.b)}}return send(res,200,{ok:true})}
     if(c&&c.answered){try{await settleCallBilling(c)}catch(e){}}
-    if(c){const log={id:Date.now()+'',a:c.a,b:c.b,kind:c.kind,
+    if(c){const log={id:newId(),a:c.a,b:c.b,kind:c.kind,
         status:c.answered?'completed':'missed',at:Date.now(),
         hearts_deducted:c.answered?(c.charged||0):0,earn_amount:c.answered?Number(c.earnPaid||0):0};
       if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);
       else db.calllogs.push(log);
-      if(!c.answered){const caller=await getUser(c.a);await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
+      if(!c.answered&&c.a===me){const caller=await getUser(c.a);await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
       const other=c.a===me?c.b:c.a;
       push(other,{type:'call_ended',callId:d.callId});delete pendingCalls[c.a];delete pendingCalls[c.b];delete calls[d.callId];broadcastPresence(c.a);broadcastPresence(c.b);
       /* Caller cut / decline: maru phone ring udane stop aaga cancel FCM (WS illanaalum) */
@@ -679,7 +730,7 @@ const server=http.createServer((req,res)=>{
     else db.messages.forEach(m=>{if(m.from_id===withId&&m.to_id===me&&!m.seen_at){m.delivered_at=m.delivered_at||at;m.seen_at=at}});
     push(withId,{type:'message_seen',by:me,at});return send(res,200,{ok:true,seen_at:at})}
   if(url==='/messages'&&me&&req.method==='GET'){
-    const withId=decodeURIComponent(((req.url.split('with=')[1]||'').split('&')[0]||''));
+    let withId='';try{withId=decodeURIComponent(((req.url.split('with=')[1]||'').split('&')[0]||''))}catch(e){withId=String((req.url.split('with=')[1]||'').split('&')[0]||'')}
     const seen=/[?&]seen=1/.test(req.url),at=Date.now();
     if(pg){await q('UPDATE soul_messages SET delivered_at=CASE WHEN COALESCE(delivered_at,0)=0 THEN $1 ELSE delivered_at END'+(seen?',seen_at=CASE WHEN COALESCE(seen_at,0)=0 THEN $1 ELSE seen_at END':'')+' WHERE from_id=$2 AND to_id=$3',[at,withId,me]);
       if(seen)push(withId,{type:'message_seen',by:me,at});}
@@ -698,7 +749,7 @@ const server=http.createServer((req,res)=>{
     const isVoice=plain.startsWith('__VOICE__');
     if(isVoice&&!/^__VOICE__\d{1,3}\|data:audio\/(webm|mp4|ogg|mpeg|aac)(;codecs=[a-z0-9,.\-]+)?;base64,[A-Za-z0-9+/=]+$/.test(plain))return send(res,400,{error:'Voice message format is not supported'});
     if(!plain.trim()||plain.length>(isVoice?800000:2000))return send(res,400,{error:'Message is empty or too long'});if(!/^__(TYPING|REACT|GIFT|STICKER)__/.test(plain)&&(/[^@\s]+@[^@\s]+\.[^@\s]+/.test(plain)||/(instagram\.com|facebook\.com|wa\.me|t\.me|telegram\.me|snapchat\.com|twitter\.com|x\.com|youtube\.com|youtu\.be|threads\.net|linkedin\.com)/i.test(plain)||/(^|\s)@[A-Za-z0-9._]{3,30}\b/.test(plain)))return send(res,403,{error:'Contact details share panna mudiyaadhu. Safety-kaaga Souls chat-laye pesunga.'});
-    if(!/^__(VOICE|STICKER|REACT)__/.test(plain)){
+    if(!/^__(VOICE|REACT|TYPING)__/.test(plain)){
       const seq=plain.match(/(?:\+?\d[\s().-]?){10,15}/g)||[];
       const words=plain.toLowerCase().replace(/[^a-z\s]/g,' ').split(/\s+/);
       const numWords=new Set(['zero','oh','one','two','three','four','five','six','seven','eight','nine','poojiyam','onnu','rendu','moonru','moonu','naalu','anju','aaru','ezhu','ettu','onbadhu','ombadhu']);
@@ -708,7 +759,15 @@ const server=http.createServer((req,res)=>{
         return send(res,403,{error:'Phone number share panna mudiyaadhu. Safety-kaaga Souls chat-laye pesunga.'});
     }
     const sender0=await getUser(me),peer0=await getUser(d.to);
-    if(!sender0||!peer0)return send(res,404,{error:'Soul account not found'});
+    if(!sender0||!peer0||String(d.to)===String(me))return send(res,404,{error:'Soul account not found'});
+    if(peer0.account_status==='suspended'||peer0.account_status==='deleted'||peer0.account_status==='delete_requested')return send(res,403,{error:'Unavailable'});
+    if(plain.startsWith('__GIFT__')){const _gf=plain.slice(8).split('|')[0].trim().toLowerCase();const _since=Date.now()-300000;
+      let _giftTxns=0,_giftMsgs=0;
+      if(pg){_giftTxns=Number((await q("SELECT count(*) c FROM soul_txns WHERE user_id=$1 AND kind='gift' AND note=$2 AND at>$3",[me,_gf,_since]))[0].c||0);
+       _giftMsgs=Number((await q("SELECT count(*) c FROM soul_messages WHERE from_id=$1 AND to_id=$2 AND text LIKE '__GIFT__%' AND at>$3",[me,d.to,_since]))[0].c||0)}
+      else{_giftTxns=db.txns.filter(t=>t.user_id===me&&t.kind==='gift'&&t.note===_gf&&Number(t.at)>_since).length;
+       _giftMsgs=db.messages.filter(m=>m.from_id===me&&m.to_id===d.to&&String(m.text).startsWith('__GIFT__')&&Number(m.at)>_since).length}
+      if(_giftTxns<=_giftMsgs)return send(res,403,{error:'Gift is not valid. Please send the gift again.'})}
     const chargeable=plain.trim()&&!/^__(TYPING|REACT|GIFT)__/.test(plain);
     let coinsAfter=null;
     if(chargeable&&sender0.gender==='Male'){
@@ -722,7 +781,7 @@ const server=http.createServer((req,res)=>{
       const t={id:Date.now()+'msg'+Math.random().toString(36).slice(2,7),user_id:me,kind:'message',coins:-2,rupees:1,note:'message',at:Date.now()};
       try{if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);else db.txns.push(t)}catch(e){}
     }
-    const m={id:Date.now()+'',from_id:me,to_id:d.to,text:d.text,at:Date.now(),delivered_at:0,seen_at:0};
+    const m={id:newId(),from_id:me,to_id:d.to,text:d.text,at:Date.now(),delivered_at:0,seen_at:0};
     try{
       if(pg)await q('INSERT INTO soul_messages(id,from_id,to_id,text,at,delivered_at,seen_at) VALUES($1,$2,$3,$4,$5,0,0)',[m.id,m.from_id,m.to_id,m.text,m.at]);
       else db.messages.push(m);
@@ -742,7 +801,7 @@ const server=http.createServer((req,res)=>{
       try{const sender=await getUser(me),peerU=await getUser(d.to);
        const prev=plain.indexOf('__GIFT__')===0?'Cravings gift':plain.indexOf('__STICKER__')===0?plain.slice(11):plain.indexOf('__VOICE__')===0?'🎙 Voice message':plain.slice(0,80);
        const fname=String((sender&&sender.name)||'Soul').trim().split(/\s+/)[0];
-       if(await sendFcmCall(peerU,{type:'new_message',peer:me,from_name:fname,text:prev,at:m.at,ttl:'3600s'})){
+       if((!wsDelivered||needsFcm(peerU))&&await sendFcmCall(peerU,{type:'new_message',peer:me,from_name:fname,text:prev,at:m.at,ttl:'3600s'})){
         m.delivered_at=Date.now();
         if(pg)await q('UPDATE soul_messages SET delivered_at=$1 WHERE id=$2',[m.delivered_at,m.id]);
         push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}}catch(e){}}
@@ -760,9 +819,21 @@ const server=http.createServer((req,res)=>{
     if(!PRICES[foodId])return send(res,400,{error:'Invalid gift'});
     const price=PRICES[foodId],stock=!!d.stock,to=await getUser(d.to);
     if(!to||String(d.to)===String(me)||to.gender==='Male')return send(res,404,{error:'Soul account illa'});
-    if(!stock){if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(rows[0].coins)}
+    if(to.account_status==='suspended'||to.account_status==='deleted'||to.account_status==='delete_requested')return send(res,403,{error:'Unavailable'});
+    if(await isBlockedPair(me,d.to))return send(res,403,{error:'Blocked'});
+    if(stock){/* Gift Box stock server ledger-la irundhu verify: vaangina count - stock-la anuppina count */
+      let _bought=0,_sentStock=0;
+      if(pg){const _rows=await q("SELECT kind,note,coins FROM soul_txns WHERE user_id=$1 AND kind IN ('gift_box','gift')",[me]);
+       _rows.forEach(t=>{if(t.kind==='gift_box')_bought+=String(t.note||'').split(',').filter(x=>x.trim()===foodId).length;
+        else if(Number(t.coins||0)===0&&t.note===foodId)_sentStock++})}
+      else db.txns.filter(t=>t.user_id===me).forEach(t=>{if(t.kind==='gift_box')_bought+=String(t.note||'').split(',').filter(x=>x.trim()===foodId).length;
+        else if(t.kind==='gift'&&Number(t.coins||0)===0&&t.note===foodId)_sentStock++});
+      if(_bought-_sentStock<1)return send(res,403,{error:'This gift is not in your Cravings Gift Box'})}
+    else{if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(rows[0].coins)}
       else{if(Number(u.coins||0)<price)return send(res,402,{error:'Hearts pathaadhu'});u.coins=Number(u.coins)-price}}
-    const earnAmt=Number((price/6).toFixed(2)); /* gift: female 1/3, 2 Hearts = Rs.1 */to.earn=Number(to.earn||0)+earnAmt;await saveUser(to);
+    const earnAmt=Number((price/6).toFixed(2)); /* gift: female 1/3, 2 Hearts = Rs.1 */
+    if(pg){const _er=await q('UPDATE soul_users SET earn=COALESCE(earn,0)+$1,earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),COALESCE(earn,0))+$1 WHERE id=$2 RETURNING earn,earn_lifetime',[earnAmt,to.id]);to.earn=Number(_er[0].earn);to.earn_lifetime=Number(_er[0].earn_lifetime)}
+    else{to.earn=Number(to.earn||0)+earnAmt;to.earn_lifetime=Math.max(Number(to.earn_lifetime||0),Number(to.earn||0)-earnAmt)+earnAmt}
     to.gift_count=Number(to.gift_count||0)+1;to.gift_value=Number(to.gift_value||0)+price;
     if(pg)await q('UPDATE soul_users SET gift_count=COALESCE(gift_count,0)+1,gift_value=COALESCE(gift_value,0)+$1 WHERE id=$2',[price,to.id]);
     const t={id:Date.now()+'g'+Math.random().toString(36).slice(2,6),user_id:me,kind:'gift',coins:stock?0:-price,rupees:price*0.5,note:foodId,at:Date.now()};
@@ -770,7 +841,8 @@ const server=http.createServer((req,res)=>{
     if(pg){await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at])}
     else{db.txns.push(t,et)}
     push(d.to,{type:'gift',from:me,coins:price,food:foodId});return send(res,200,{ok:true,coins:u.coins,earn:earnAmt})}
-  if(url==='/block'&&me){
+  if(url==='/block'&&me){if(!d.to||String(d.to)===String(me)||!(await getUser(d.to)))return send(res,400,{error:'Invalid user'});
+    for(const id in calls){const c=calls[id];if(!c.answered&&((c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to))){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(d.to,{type:'call_ended',callId:id})}}
     if(pg){await q('INSERT INTO soul_blocks VALUES($1,$2) ON CONFLICT DO NOTHING',[me,d.to]);await q('DELETE FROM soul_friends WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])}
     else{if(!db.blocks.some(b=>b.a===me&&b.b===d.to))db.blocks.push({a:me,b:d.to});db.friends=db.friends.filter(f=>!((f.a===me&&f.b===d.to)||(f.a===d.to&&f.b===me)))}
     return send(res,200,{ok:true})}
@@ -779,10 +851,10 @@ const server=http.createServer((req,res)=>{
     const target=await getUser(about);if(!target)return send(res,404,{error:'User not found'});
     let already=false,count=0;
     if(pg){already=(await q('SELECT 1 FROM soul_reports WHERE from_id=$1 AND about=$2',[me,about])).length>0;
-      if(!already)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'-'+me,me,about,d.reason||'',Date.now()]);
+      if(!already)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'-'+me,me,about,String(d.reason||'').slice(0,500),Date.now()]);
       count=Number((await q('SELECT count(DISTINCT from_id) c FROM soul_reports WHERE about=$1',[about]))[0].c)}
     else{already=db.reports.some(r=>r.from_id===me&&r.about===about);
-      if(!already)db.reports.push({id:Date.now()+'',from_id:me,about,reason:d.reason||'',at:Date.now()});
+      if(!already)db.reports.push({id:Date.now()+'',from_id:me,about,reason:String(d.reason||'').slice(0,500),at:Date.now()});
       count=new Set(db.reports.filter(r=>r.about===about).map(r=>r.from_id)).size}
     /* Report/Block automatic-a account delete/suspend pannaadhu.
        Report Admin dashboard-ku pogum; Admin review panni delete/suspend/restore
@@ -792,6 +864,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true,null,true)})}
   if(url==='/verification/submit'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'user illa'});
     const ver=verificationDecision(d.verification||d,false);
+    if(u.verify_status==='approved'&&ver.status!=='approved'){return send(res,200,{ok:true,verify_status:'approved',verified:true,user:pub(u,true,null,true)})}
     u.verify_status=ver.status;await saveUser(u);await saveVerification(u,ver);
     await logActivity(u.id,'verification',ver.status==='approved'?'Auto verified':'Verification sent to Admin');
     return send(res,200,{ok:true,verify_status:u.verify_status,verified:u.verify_status==='approved',user:pub(u,true,null,true)})}
@@ -830,6 +903,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/admin/verify'){
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
+    if(!['approve','reject'].includes(d.action))return send(res,400,{error:'invalid action'});
     u.verify_status=d.action==='approve'?'approved':'rejected';await saveUser(u);
     try{if(pg)await q('UPDATE soul_verifications SET status=$1,reviewed_at=$2 WHERE user_id=$3 AND status=$4',[u.verify_status,Date.now(),u.id,'pending']);
      else db.verifications.forEach(v=>{if(v.user_id===u.id&&v.status==='pending'){v.status=u.verify_status;v.reviewed_at=Date.now()}})}catch(e){}
@@ -854,11 +928,12 @@ const server=http.createServer((req,res)=>{
     if(!w)return send(res,404,{error:'withdraw request illa'});
     if(w.status!=='pending')return send(res,409,{error:'Already '+w.status});
     const u=await getUser(w.user_id);const amount=Number(w.amount||0);
-    if(d.action==='paid'){w.status='paid'}
-    else if(d.action==='reject'){w.status='rejected';if(u){u.earn=Math.round((Number(u.earn||0)+amount)*100)/100;await saveUser(u)}}
-    else return send(res,400,{error:'invalid action'});
-    w.reviewed_at=Date.now();
-    try{if(pg)await q('UPDATE soul_withdrawals SET status=$1,reviewed_at=$2 WHERE id=$3',[w.status,w.reviewed_at,w.id])}catch(e){}
+    if(!['paid','reject'].includes(d.action))return send(res,400,{error:'invalid action'});
+    w.status=d.action==='paid'?'paid':'rejected';w.reviewed_at=Date.now();
+    if(pg){const _up=await q("UPDATE soul_withdrawals SET status=$1,reviewed_at=$2 WHERE id=$3 AND status='pending' RETURNING id",[w.status,w.reviewed_at,w.id]);
+      if(!_up.length)return send(res,409,{error:'Already processed'})}
+    if(w.status==='rejected'&&u){if(pg){await q('UPDATE soul_users SET earn=COALESCE(earn,0)+$1 WHERE id=$2',[amount,u.id])}
+      else u.earn=Math.round((Number(u.earn||0)+amount)*100)/100}
     if(u)await notify(u.id,w.status==='paid'?'Your ₹'+amount.toFixed(2)+' withdraw payment was sent to your UPI ID.':'Your ₹'+amount.toFixed(2)+' withdraw request was rejected by Admin. Amount returned to your earnings.');
     await logActivity(w.user_id,'withdraw','Admin '+w.status+' UPI withdraw Rs.'+amount);
     return send(res,200,{ok:true,status:w.status})}
@@ -885,7 +960,7 @@ const server=http.createServer((req,res)=>{
   if(url==='/admin/add-hearts'){
     if(!adminAuthorized(req))return send(res,403,{error:'wrong key'});
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'user illa'});
-    const coins=Math.max(1,Math.min(100000,parseInt(d.coins,10)||0));u.coins=Number(u.coins||0)+coins;await saveUser(u);
+    const coins=parseInt(d.coins,10);if(!coins||coins<1||coins>100000)return send(res,400,{error:'Enter Hearts between 1 and 100000'});u.coins=Number(u.coins||0)+coins;await saveUser(u);
     await logActivity(u.id,'purchase','Admin added '+coins+' Hearts');
     return send(res,200,{ok:true,coins:u.coins})}
   if(url==='/admin/data'){
@@ -985,15 +1060,17 @@ function verifyUser(id,action){if(!confirm(action+' verification?'))return;fetch
 function addHearts(id){var n=prompt('How many Hearts to add?','100');if(!n)return;fetch('/admin/add-hearts',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':key()},body:JSON.stringify({id:id,coins:Number(n)})}).then(r=>r.json()).then(function(d){alert(d.ok?'Hearts added. Balance: '+d.coins:'Error');load()})}
 </script></body>`)}
   send(res,404,{error:'not found'});
-  }catch(e){send(res,500,{error:e.message})}
+  }catch(e){console.log('server error',url,e&&e.message);try{send(res,500,{error:'Server error. Please try again.'})}catch(_e){}}
  });
 });
-try{const {WebSocketServer}=require('ws');const wss=new WebSocketServer({server});
+try{const {WebSocketServer}=require('ws');const wss=new WebSocketServer({server,maxPayload:65536});
  wss.on('connection',(ws,req)=>{try{const _t=decodeURIComponent(req.url.split('token=')[1]||''),_parts=_t.split('.');if(_parts.length!==2)throw new Error('bad token');const _sig=crypto.createHmac('sha256',AUTH_SECRET).update(_parts[0]).digest('base64url');if(_sig.length!==_parts[1].length||!crypto.timingSafeEqual(Buffer.from(_sig),Buffer.from(_parts[1])))throw new Error('bad token');const d=JSON.parse(Buffer.from(_parts[0],'base64url').toString());if(!(d.exp>Date.now()))throw new Error('expired');d.id=String(d.id);
-   if(!clients[d.id])clients[d.id]=new Set();clients[d.id].add(ws);ws._uid=d.id;ws._alive=true;broadcastPresence(d.id);
-   const pc=pendingCalls[d.id];if(pc&&Date.now()-pc.at<60000){try{ws.send(JSON.stringify(pc))}catch(e){}}}catch(e){}
+   if(!clients[d.id])clients[d.id]=new Set();clients[d.id].add(ws);ws._uid=d.id;ws._alive=true;
+   getUser(d.id).then(u=>{if(!u||['suspended','deleted','delete_requested'].includes(u.account_status)){try{ws.close(4403,'account unavailable')}catch(e){}}}).catch(()=>{});
+   broadcastPresence(d.id);
+   const pc=pendingCalls[d.id];if(pc&&Date.now()-pc.at<60000){try{ws.send(JSON.stringify(pc))}catch(e){}}}catch(e){try{ws.close(4401,'unauthorized')}catch(_e){}}
   ws.on('pong',()=>ws._alive=true);ws.on('message',()=>ws._alive=true);
-  ws.on('close',()=>{if(ws._uid&&clients[ws._uid]){clients[ws._uid].delete(ws);if(!clients[ws._uid].size){delete clients[ws._uid];const m=presenceMem[ws._uid];if(m&&m.state!=='background')presenceMem[ws._uid]={state:'background',at:Date.now()}}broadcastPresence(ws._uid)}})});
+  ws.on('close',()=>{if(ws._uid&&clients[ws._uid]){clients[ws._uid].delete(ws);if(!clients[ws._uid].size){delete clients[ws._uid];const m=presenceMem[ws._uid];if(m&&m.state!=='background'&&m.state!=='offline')presenceMem[ws._uid]={state:'background',at:Date.now()}}broadcastPresence(ws._uid)}})});
  setInterval(()=>{for(const id in clients)for(const ws of clients[id]){if(ws._alive===false){try{ws.terminate()}catch(e){}continue}ws._alive=false;try{ws.ping()}catch(e){}}},15000);
 }catch(e){console.log('ws missing')}
 server.listen(PORT,()=>console.log('Soul backend on',PORT,pg?'PostgreSQL':'JSON'));

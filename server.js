@@ -164,14 +164,19 @@ function verificationDecision(input,legacyVerified,gender){const v=(input&&typeo
     voice pitch clear-a vandha auto-approve illa, Admin review dhaan.
     Face reject / doubt-um Admin review. */
  const pitch=Math.max(0,Math.min(400,parseInt(v.voice_pitch,10)||0));
+ const samples=Math.max(0,Math.min(200,parseInt(v.voice_samples,10)||0));
  const female=String(gender||'').toLowerCase()!=='male';
  let block='';
- if(v.gender_check==='mismatch'||(pitch>0&&((female&&pitch<132)||(!female&&pitch>192))))block='voice gender mismatch - admin review';
+ if(v.gender_check==='mismatch'||(pitch>0&&((female&&pitch<135)||(!female&&pitch>185))))block='voice gender mismatch - admin review';
  else if(v.face_check==='rejected')block='face check rejected - admin review';
- else if(v.gender_check==='doubt')block='voice gender doubt - admin review';
+ else if(v.gender_check==='doubt'||(pitch>0&&((female&&pitch<155)||(!female&&pitch>165))))block='voice gender doubt - admin review';
  else if(v.face_check==='pending')block='face check doubt - admin review';
+ /* v11.91 gender block strong: voice clear illana (unknown / pitch illa /
+    samples kammi) auto-approve kedayaadhu, Admin review dhaan. */
+ else if(v.gender_check!=='match'||!pitch||samples<6)block='voice gender not confirmed - admin review';
+ else if(v.face_check!=='approved')block='face check not confirmed - admin review';
  if(block&&(selfie||frame))return{status:'pending',selfie,frame,seconds,lang,reason:block};
- if(selfie&&frame&&seconds>=5&&v.auto!==false)return{status:'approved',selfie,frame,seconds,lang,reason:'auto: voice video + selfie complete'};
+ if(selfie&&frame&&seconds>=5&&v.auto!==false&&v.gender_check==='match'&&samples>=6&&v.face_check==='approved'&&((female&&pitch>=155)||(!female&&pitch<=165)))return{status:'approved',selfie,frame,seconds,lang,reason:'auto: voice video + selfie complete'};
  if(selfie||frame)return{status:'pending',selfie,frame,seconds,lang,reason:String(v.reason||'auto verification incomplete').slice(0,120)};
  return{status:'pending',selfie:'',frame:'',seconds,lang,reason:String(v.reason||'verification photos not received').slice(0,120)}}
 async function saveVerification(u,ver){if(!ver||(!ver.selfie&&!ver.frame&&ver.status==='approved'))return null;
@@ -658,10 +663,11 @@ const server=http.createServer((req,res)=>{
      u.profile_photos=JSON.stringify(_ph);
      if(JSON.stringify(_oldPh)!==JSON.stringify(_ph)){
       const _checks=Array.isArray(d.photo_checks)?d.photo_checks.slice(0,1):[];
-      u.profile_photo_checks=JSON.stringify(_checks.map(c=>({status:['approved','pending'].includes(c&&c.status)?c.status:'pending',faces:Number(c&&c.faces)||0,score:Number(c&&c.score)||0,match:!!(c&&c.match),match_score:Number(c&&c.match_score)||0,reason:String((c&&c.reason)||'').slice(0,120)})));
+      u.profile_photo_checks=JSON.stringify(_checks.map(c=>({status:['approved','pending'].includes(c&&c.status)?c.status:'pending',faces:Number(c&&c.faces)||0,score:Number(c&&c.score)||0,skin:Number(c&&c.skin)||0,match:!!(c&&c.match),match_score:Number(c&&c.match_score)||0,reason:String((c&&c.reason)||'').slice(0,120)})));
       /* v11.59: profile selfie verification photo-oda match aana mattum dhaan
-         automatic approved. Match illana / doubt-na pending, Team review. */
-      u.profile_photo_status=!_ph.length?'':(_checks.length===_ph.length&&_checks.every(c=>c&&c.status==='approved'&&Number(c.faces)===1&&c.match===true)?'approved':'pending');
+         automatic approved. Match illana / doubt-na pending, Team review.
+         v11.91: logo/graphic (skin <2%) automatic approved aagaadhu. */
+      u.profile_photo_status=!_ph.length?'':(_checks.length===_ph.length&&_checks.every(c=>c&&c.status==='approved'&&Number(c.faces)===1&&c.match===true&&(c.skin===undefined||Number(c.skin)>=2))?'approved':'pending');
      }}
     if(d.photo!==undefined&&(_avOk(d.photo)||cleanProfilePhotos([d.photo]).length)){
       if(String(d.photo).startsWith('data:image/')&&cleanProfilePhotos(u.profile_photos)[0]!==d.photo&&u.photo!==d.photo)u.profile_photo_status='pending';

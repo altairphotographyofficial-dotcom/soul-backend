@@ -30,6 +30,16 @@ function inCallUser(id){sweepStaleCalls();return Object.values(calls).some(c=>St
    Ringing call 60 sec, answered call rendu peroda heartbeat-um 90 sec
    varalana stale-nu clear pannidu. Call pesum bodhu 5-sec heartbeat
    varum, so real call clear aagaadhu. */
+/* Missed call Calls-la add: ringing call answer aagama mudinja ella
+   vazhiyilum (caller cut / cancel / timeout sweep) ore log + receiver-ku
+   missed notification. Receiver decline pannina log mattum, self-notify illa. */
+async function recordMissedCall(c,endedBy){try{
+ const log={id:newId(),a:c.a,b:c.b,kind:c.kind,status:'missed',at:Date.now(),hearts_deducted:0,earn_amount:0};
+ if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,0,0]);
+ else db.calllogs.push(log);
+ if(String(endedBy||'')!==String(c.b)){const caller=await getUser(c.a);
+  await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
+}catch(e){}}
 let _sweepAt=0;
 function sweepStaleCalls(){const now=Date.now();if(now-_sweepAt<3000)return;_sweepAt=now;
  for(const id in calls){const c=calls[id];let stale=false;
@@ -38,6 +48,7 @@ function sweepStaleCalls(){const now=Date.now();if(now-_sweepAt<3000)return;_swe
    if(now-Math.max(Number(c.answeredAt||0),Number(c.lastAlive||0),Number(c.started||0))>150000)stale=true}
   if(stale){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];
    push(c.a,{type:'call_ended',callId:id});push(c.b,{type:'call_ended',callId:id});
+   if(!c.answered){recordMissedCall(c,null)}
    if(c.answered){settleCallBilling(c).then(async()=>{try{const log={id:newId(),a:c.a,b:c.b,kind:c.kind,status:'completed',at:Date.now(),hearts_deducted:c.charged||0,earn_amount:Number(c.earnPaid||0)};
      if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);else db.calllogs.push(log)}catch(e){}}).catch(()=>{})}
    setTimeout(()=>{broadcastPresence(c.a);broadcastPresence(c.b)},50)}}}
@@ -117,12 +128,15 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS city TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_count INT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_value INT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_sent_count INT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS gift_sent_value INT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS profile_photos TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS profile_photo_status TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS profile_photo_checks TEXT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS earn_lifetime NUMERIC DEFAULT 0;
  UPDATE soul_users SET earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),COALESCE(earn,0)) WHERE COALESCE(earn_lifetime,0)<COALESCE(earn,0);
  UPDATE soul_users u SET gift_count=COALESCE((SELECT COUNT(*) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift_earning'),0),gift_value=COALESCE((SELECT ROUND(SUM(t.rupees)*6) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift_earning'),0) WHERE u.gift_count IS NULL;
+ UPDATE soul_users u SET gift_sent_count=COALESCE((SELECT COUNT(*) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift'),0),gift_sent_value=COALESCE((SELECT ROUND(SUM(t.rupees)*2) FROM soul_txns t WHERE t.user_id=u.id AND t.kind='gift'),0) WHERE u.gift_sent_count IS NULL;
  CREATE TABLE IF NOT EXISTS soul_config(key TEXT PRIMARY KEY,value TEXT,updated_at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_activity(id TEXT PRIMARY KEY,user_id TEXT,type TEXT,detail TEXT,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0);
@@ -162,13 +176,23 @@ function cleanCity(v){return String(v||'').trim().replace(/\s+/g,' ').slice(0,40
 function cleanProfilePhotos(v){let arr=v;if(typeof v==='string'){try{arr=JSON.parse(v)}catch(e){arr=[]}}
  if(!Array.isArray(arr))return[];
  return arr.slice(0,1).map(x=>String(x||'')).filter(x=>x.length<=220000&&/^data:image\/(jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(x))}
-function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const _hid=!!(view&&view.hidden);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:_hid?'':(u.avail||''),online:pr==='available'||pr==='away',presence:pr,in_call:_hid?false:inCallUser(u.id),presence_state:_hid?'':presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceSource(u).at):0),dnd_until:_hid?0:Number(u.dnd_until||0),photo:(isSelf||u.profile_photo_status==='approved'||!(u.photo||'').startsWith('data:image/'))?(u.photo||''):'',photos:(isSelf||u.profile_photo_status==='approved')?cleanProfilePhotos(u.profile_photos):[],photo_status:u.profile_photo_status||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),creator_level:(u.gender==='Male'?null:((Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=5000?'Platinum':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=2000?'Diamond':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=500?'Gold':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=100?'Silver':'Starter'))};
+function pub(u,showLastSeen,view,isSelf){const pr=view?view.presence:presenceOfUser(u);const _hid=!!(view&&view.hidden);const base={age:ageOfUser(u),id:u.id,name:u.name,gender:u.gender,lang:u.lang,city:u.city||'',bio:u.bio||'',avail:_hid?'':(u.avail||''),online:pr==='available'||pr==='away',presence:pr,in_call:_hid?false:inCallUser(u.id),presence_state:_hid?'':presenceStateOf(u),last_seen:view?view.last_seen:(showLastSeen?(presenceSource(u).at):0),dnd_until:_hid?0:Number(u.dnd_until||0),photo:(isSelf||u.profile_photo_status==='approved'||!(u.photo||'').startsWith('data:image/'))?(u.photo||''):'',photos:(isSelf||u.profile_photo_status==='approved')?cleanProfilePhotos(u.profile_photos):[],photo_status:u.profile_photo_status||'',interests:u.interests||'',cravings:u.cravings||'',at:Number(u.at||0),avatar:u.avatar||'',verify_status:u.verify_status||'approved',verified:(u.verify_status||'approved')==='approved',gift_count:Number(u.gift_count||0),gift_value:Number(u.gift_value||0),gift_sent_count:Number(u.gift_sent_count||0),gift_sent_value:Number(u.gift_sent_value||0),creator_level:(String(u.gender||'').trim().toLowerCase()==='male'?null:((Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=5000?'Platinum':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=2000?'Diamond':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=500?'Gold':(Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)))>=100?'Silver':'Starter'))};
  if(!isSelf)return base;
  return Object.assign(base,{manual_status:u.manual_status||'auto',presence_privacy:u.presence_privacy||'everyone',away_after_min:Number(u.away_after_min||1),account_status:u.account_status||'active',invite_code:u.invite_code||makeInviteCode(u),free_video_mins:Number(u.free_video_mins||0),email:u.email||'',coins:u.coins,earn:Number(u.earn||0),earn_lifetime:Math.max(Number(u.earn||0),Number(u.earn_lifetime||0)),phone:u.phone,voice_score:u.voice_score==null?null:Number(u.voice_score),voice_pitch:u.voice_pitch==null?null:Number(u.voice_pitch)})}
 async function allUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC LIMIT 1000')
  :[...db.users].sort((a,b)=>b.at-a.at)}
 async function authUsers(){return pg?await q('SELECT * FROM soul_users ORDER BY at DESC')
  :[...db.users].sort((a,b)=>b.at-a.at)}
+/* Forgot/reset-ku ella user-oda photo/profile data-vum load panna koodadhu:
+   SELECT * slow aagi app timeout / "could not connect" varum. Thevaiyana
+   chinna columns mattum, andha oru account mattum. */
+async function authLookup(fid){
+ const id=String(fid||'').trim().toLowerCase(),ph=normPhone(id);
+ if(pg)return q("SELECT id,name,phone,email,pass,account_status,reset_code,reset_at,google_sub FROM soul_users WHERE lower(trim(coalesce(email,'')))=$1 OR ($2<>'' AND right(regexp_replace(coalesce(phone,''),'[^0-9]','','g'),10)=$2) ORDER BY at DESC",[id,ph]);
+ return db.users.filter(x=>String(x.email||'').trim().toLowerCase()===id||(ph&&normPhone(x.phone)===ph))}
+async function setResetCode(u,code,at){
+ if(pg)await q('UPDATE soul_users SET reset_code=$1,reset_at=$2 WHERE id=$3',[code||'',at||0,u.id]);
+ u.reset_code=code||'';u.reset_at=at||0}
 async function notify(userId,text,meta){const n={id:Date.now()+Math.random()+'',user_id:userId,text,at:Date.now()};
  if(pg)await q('INSERT INTO soul_notifs VALUES($1,$2,$3,$4)',[n.id,userId,text,n.at]);else db.notifs.push(n);
  push(userId,Object.assign({type:'notif',text},meta?{notif_kind:meta.kind||'',from:meta.from||'',from_name:meta.from_name||'',food:meta.food||''}:{}));
@@ -194,7 +218,7 @@ async function emailConfig(){
 function emailFromDomain(cfg){return cfg?String(cfg.from||'').split('@').pop().replace(/>$/,'').trim():''}
 async function sendEmailOnce(cfg,to,subject,text){
  if(cfg.provider==='brevo'){
-  const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',signal:AbortSignal.timeout(8000),
+  const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',signal:AbortSignal.timeout(6000),
    headers:{'api-key':cfg.api_key,'Content-Type':'application/json',accept:'application/json'},
    body:JSON.stringify({sender:{name:cfg.from_name||'Souls',email:String(cfg.from).replace(/.*<|>.*/g,'').trim()},
     to:[{email:to}],subject,textContent:text})});
@@ -202,16 +226,29 @@ async function sendEmailOnce(cfg,to,subject,text){
   const detail=await r.text().catch(()=>'');
   console.log('brevo email failed',r.status,detail.slice(0,300));
   return{ok:false,error:/sender|not verified|unauthorized/i.test(detail)?'email_domain_not_verified':'email_send_failed',status:r.status}}
- const r=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(8000),
+ const r=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(6000),
   headers:{Authorization:'Bearer '+cfg.api_key,'Content-Type':'application/json'},
   body:JSON.stringify({from:cfg.from,to:[to],subject,text})});
  if(r.ok)return{ok:true};
  const detail=await r.text().catch(()=>'');
  console.log('resend email failed',r.status,detail.slice(0,300));
  return{ok:false,error:/domain|verify|testing emails|own email/i.test(detail)?'email_domain_not_verified':'email_send_failed',status:r.status}}
+/* Resend onboarding@resend.dev sender account-owner email-ku mattum dhaan
+   deliver aagum. Matha ella email-kum Resend call panna slow 403 dhaan varum,
+   app adha "internet illa" maari kaattum. Adhunaala network call-e pannaama
+   udane setup-pending-nu sollidu. Verified domain vandhadhum idhu maaridum. */
+async function emailBlockReason(to){
+ const cfg=await emailConfig();
+ if(!cfg)return'email_not_configured';
+ const owner=String(process.env.RESEND_OWNER_EMAIL||'altairphotographyofficial@gmail.com').trim().toLowerCase();
+ if(cfg.provider==='resend'&&emailFromDomain(cfg)==='resend.dev'&&String(to||'').trim().toLowerCase()!==owner)
+  return'email_domain_not_verified';
+ return''}
 async function sendEmail(to,subject,text){
  const cfg=await emailConfig();
  if(!cfg)return{ok:false,error:'email_not_configured'};
+ const _blocked=await emailBlockReason(to);
+ if(_blocked)return{ok:false,error:_blocked};
  /* onboarding@resend.dev = Resend account owner-ku mattum dhaan deliver aagum */
  for(let i=0;i<2;i++){try{const r=await sendEmailOnce(cfg,to,subject,text);
    if(r.ok||r.error==='email_domain_not_verified'||(r.status&&r.status<500))return r;
@@ -375,7 +412,7 @@ const server=http.createServer((req,res)=>{
   let d={};try{d=JSON.parse(body||'{}')}catch(e){}if(!d||typeof d!=='object'||Array.isArray(d))d={};
   const url=req.url.split('?')[0],me=auth(req);
   try{
-  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/wallet/recharge','/wallet/withdraw','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout','/delete-account','/verification/submit'];
+  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/gifts/received','/wallet/recharge','/wallet/withdraw','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout','/delete-account','/verification/submit'];
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(me&&_authRoutes.includes(url)&&url!=='/logout'){const _meU=await getUser(me);
     if(!_meU)return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
@@ -481,35 +518,38 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{token:token(u),user:pub(u,true,null,true)})}
   if(url==='/forgot'){
     if(!rateLimit('forgot:'+clientIp(req)+':'+String(d.email||d.phone||d.id||'').toLowerCase(),5,3600000))return send(res,429,{error:'Too many code requests. Please try again later.'});
-    const users=await authUsers();
-    const _fid=String(d.email||d.phone||d.id||'').trim().toLowerCase();const _fp=normPhone(_fid);
-    const _matches=users.filter(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
+    const _matches=await authLookup(d.email||d.phone||d.id||'');
     const u=_matches.find(x=>x.email&&x.account_status!=='deleted'&&x.account_status!=='delete_requested');
     if(!u||!u.email)return send(res,404,{error:'No account found for this mobile number or email.'});
     if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true});
+    const _block=await emailBlockReason(u.email);
+    if(_block)return send(res,503,{ok:false,emailed:false,email_masked:maskEmail(u.email),expires_minutes:30,
+      error:'Code email setup is pending, so the code cannot reach your email yet. Use Continue with Google to log in.',
+      code:_block,
+      message:'Code email setup is pending, so the code cannot reach your email yet. Use Continue with Google to log in.'});
     const code=String(crypto.randomInt(100000,1000000));
-    u.reset_code=code;u.reset_at=Date.now();await saveUser(u);
+    await setResetCode(u,code,Date.now());
     const sent=await sendEmail(u.email,'Souls password reset code',
       'Hello '+u.name+',\n\nYour Souls password reset code is: '+code+'\n\nEnter this code in Forgot Password. It expires in 30 minutes.\n\n- Souls Team');
-    const emailed=!!(sent&&sent.ok);if(!emailed){u.reset_code='';u.reset_at=0;await saveUser(u)}delete _resetTries[u.id];
+    const emailed=!!(sent&&sent.ok);if(!emailed)await setResetCode(u,'',0);delete _resetTries[u.id];
     return send(res,emailed?200:503,{ok:emailed,emailed,email_masked:maskEmail(u.email),expires_minutes:30,
       error:emailed?undefined:'Code could not be sent to your email. Please try again later or use Continue with Google.',
       code:emailed?undefined:(sent&&sent.error)||'email_send_failed',
       message:emailed?'Code sent to '+maskEmail(u.email)+'. Check Inbox and Spam.':'Code could not be sent to your email. Please try again later or use Continue with Google.'})}
   if(url==='/reset'){
-    const users=await authUsers();
-    const _fid=String(d.email||d.phone||d.id||'').trim().toLowerCase();const _fp=normPhone(_fid);
-    const _matches=users.filter(x=>String(x.email||'').trim().toLowerCase()===_fid||(_fp&&normPhone(x.phone)===_fp));
+    const _matches=await authLookup(d.email||d.phone||d.id||'');
     const _code=String(d.code||'').trim();
     const _target=_matches[0];
     if(_target){_resetTries[_target.id]=(_resetTries[_target.id]||0)+1;
-      if(_resetTries[_target.id]>5){_target.reset_code='';_target.reset_at=0;await saveUser(_target);delete _resetTries[_target.id];
+      if(_resetTries[_target.id]>5){await setResetCode(_target,'',0);delete _resetTries[_target.id];
         return send(res,429,{error:'Too many wrong codes. Tap Send Code and try again.'})}}
     const u=_matches.find(x=>x.reset_code&&String(x.reset_code)===_code&&Date.now()-Number(x.reset_at)<=30*60000);
     if(!u)return send(res,400,{error:'Code is wrong or expired. Tap Send Code and try again.'});
     delete _resetTries[u.id];
     if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password must be at least 6 characters.'});
-    u.pass=hashNew(d.password);u.reset_code='';u.reset_at=0;await saveUser(u);
+    const _np=hashNew(d.password);
+    if(pg)await q("UPDATE soul_users SET pass=$1,reset_code='',reset_at=0 WHERE id=$2",[_np,u.id]);
+    u.pass=_np;u.reset_code='';u.reset_at=0;
     return send(res,200,{ok:true,message:'Password changed. Please log in.'})}
   if(url==='/logout'&&me){await logActivity(me,'logout','Logout');presenceMem[me]={state:'offline',at:Date.now()};
     waiting.audio=waiting.audio.filter(id=>id!==me);waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];delete pendingCalls[me];
@@ -558,7 +598,7 @@ const server=http.createServer((req,res)=>{
     broadcastPresence(me);return send(res,200,{ok:true,presence:u?presenceOfUser(u):'offline'})}
   if(url==='/profile'&&me){const u=await getUser(me);
     if(d.name!==undefined){const _n=String(d.name||'').trim().slice(0,60);if(_n.length<3)return send(res,400,{error:'Enter your name'});u.name=_n}if(d.lang!==undefined)u.lang=String(d.lang||'Tamil').slice(0,40);
-    if(d.city!==undefined)u.city=cleanCity(d.city);u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined){const _foods=['pizza','burger','fries','hotdog','sandwich','taco','burrito','sushi','ramen','pasta','salad','soup','steak','chicken','shrimp','dumpling','curry','biryani','dosa','pancakes','waffle','donut','cupcake','cake','cookie','chocolate','candy','lollipop','icecream','sundae','pudding','pie','croissant','pretzel','popcorn','cheese','egg','bacon','avocado','strawberry','mango','banana','apple','grapes','watermelon','pineapple','coffee','bubbletea','juice','milkshake'];
+    if(d.city!==undefined)u.city=cleanCity(d.city);u.bio=d.bio!==undefined?d.bio:u.bio;u.interests=d.interests!==undefined?d.interests:u.interests;if(d.cravings!==undefined){const _foods=['pizza','burger','fries','hotdog','sandwich','taco','burrito','sushi','ramen','pasta','salad','soup','steak','chicken','shrimp','dumpling','curry','biryani','dosa','pancakes','waffle','donut','cupcake','cake','cookie','chocolate','candy','lollipop','icecream','sundae','pudding','pie','croissant','pretzel','popcorn','cheese','egg','bacon','avocado','strawberry','mango','banana','apple','grapes','watermelon','pineapple','coffee','bubbletea','juice','milkshake','chocolates','teddy','flowers','perfume','ring','watch'];
      const _cr=(Array.isArray(d.cravings)?d.cravings:String(d.cravings||'').split(',')).map(x=>String(x).trim().toLowerCase()).filter(Boolean);
      if(_cr.length>5||_cr.some(x=>!_foods.includes(x)))return send(res,400,{error:'Maximum 5 valid Cravings only'});
      u.cravings=_cr.join(',')}
@@ -657,6 +697,12 @@ const server=http.createServer((req,res)=>{
     else db.txns.push(t);
     await logActivity(me,'purchase','Heart pack Rs.'+d.rupees+' ('+coins+' Hearts)');
     return send(res,200,{ok:true,coins:u.coins,demo:true})}
+  if(url==='/gifts/received'&&me){
+    let rows=[];
+    if(pg)rows=await q("SELECT m.from_id,m.text,m.at,u.name AS from_name FROM soul_messages m LEFT JOIN soul_users u ON u.id=m.from_id WHERE m.to_id=$1 AND m.text LIKE '__GIFT__%' ORDER BY m.at DESC LIMIT 200",[me]);
+    else rows=db.messages.filter(m=>String(m.to_id)===String(me)&&String(m.text||'').startsWith('__GIFT__')).slice(-200).reverse().map(m=>{const sender=db.users.find(u=>String(u.id)===String(m.from_id));return{from_id:m.from_id,text:m.text,at:m.at,from_name:sender?sender.name:'Soul'}});
+    const gifts=rows.map(m=>{const parts=String(m.text||'').slice(8).split('|');return{food:String(parts[0]||'').trim().toLowerCase(),price:Number(parts[1]||0),from:m.from_name||'Soul',fromId:m.from_id,at:Number(m.at||0)}}).filter(g=>g.food);
+    return send(res,200,{gifts})}
   if(url==='/wallet/txns'&&me){
     let list=pg?await q('SELECT * FROM soul_txns WHERE user_id=$1 ORDER BY at DESC LIMIT 50',[me])
       :db.txns.filter(t=>t.user_id===me).reverse();
@@ -723,7 +769,10 @@ const server=http.createServer((req,res)=>{
   if(url==='/call/pending'&&me){const p=pendingCalls[me];return send(res,200,{pending:p&&Date.now()-p.at<60000?p:null})}
   if(url==='/call/cancel'&&me){waiting.audio=waiting.audio.filter(id=>id!==me);
     waiting.video=waiting.video.filter(id=>id!==me);delete waitingAt[me];
-    for(const id in calls){const c=calls[id];if(!c.answered&&(c.a===me||c.b===me)){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(c.a===me?c.b:c.a,{type:'call_ended',callId:id});broadcastPresence(c.a);broadcastPresence(c.b)}}
+    for(const id in calls){const c=calls[id];if(!c.answered&&(c.a===me||c.b===me)){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];
+      await recordMissedCall(c,me);
+      const _other=c.a===me?c.b:c.a;push(_other,{type:'call_ended',callId:id});broadcastPresence(c.a);broadcastPresence(c.b);
+      try{const _ou=await getUser(_other);await sendFcmCall(_ou,{type:'call_cancelled',callId:id,at:Date.now()},true)}catch(e){}}}
     return send(res,200,{ok:true})}
   if(url==='/call/signal'&&me){const _c=Object.values(calls).find(c=>(c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to));if(!_c)return send(res,404,{error:'call not found'});_c.lastAlive=Date.now();if(d.kind==='accept'){delete pendingCalls[me];if(_c&&!_c.answered){_c.answered=true;_c.answeredAt=Date.now()}}push(d.to,{type:'call_signal',from:me,kind:d.kind,signal:d.signal});
     return send(res,200,{ok:true})}
@@ -734,18 +783,18 @@ const server=http.createServer((req,res)=>{
     const u=await getUser(me);return send(res,200,{ok:true,charged:settled.due,coins:u.coins,earn:Number(u.earn||0),mins:settled.mins,earn_amount:settled.earnTotal})}
   if(url==='/call/end'&&me){let c=calls[d.callId];
     if(c&&c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
-    if(!c){for(const id in calls){const x=calls[id];if(x.a===me||x.b===me){delete calls[id];delete pendingCalls[x.a];delete pendingCalls[x.b];
+    if(!c&&!d.callId){for(const id in calls){const x=calls[id];if(x.a===me||x.b===me){delete calls[id];delete pendingCalls[x.a];delete pendingCalls[x.b];
       if(x.answered){try{await settleCallBilling(x)}catch(e){}
         try{const log={id:newId(),a:x.a,b:x.b,kind:x.kind,status:'completed',at:Date.now(),hearts_deducted:x.charged||0,earn_amount:Number(x.earnPaid||0)};
          if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);else db.calllogs.push(log)}catch(e){}}
+      else await recordMissedCall(x,me);
       push(x.a===me?x.b:x.a,{type:'call_ended',callId:id});broadcastPresence(x.a);broadcastPresence(x.b)}}return send(res,200,{ok:true})}
     if(c&&c.answered){try{await settleCallBilling(c)}catch(e){}}
-    if(c){const log={id:newId(),a:c.a,b:c.b,kind:c.kind,
-        status:c.answered?'completed':'missed',at:Date.now(),
-        hearts_deducted:c.answered?(c.charged||0):0,earn_amount:c.answered?Number(c.earnPaid||0):0};
+    if(c){if(!c.answered)await recordMissedCall(c,me);
+      else{const log={id:newId(),a:c.a,b:c.b,kind:c.kind,status:'completed',at:Date.now(),
+        hearts_deducted:c.charged||0,earn_amount:Number(c.earnPaid||0)};
       if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);
-      else db.calllogs.push(log);
-      if(!c.answered&&c.a===me){const caller=await getUser(c.a);await notify(c.b,'📞 Missed '+c.kind+' call from '+((caller&&caller.name)||'Soul'))}
+      else db.calllogs.push(log)}
       const other=c.a===me?c.b:c.a;
       push(other,{type:'call_ended',callId:d.callId});delete pendingCalls[c.a];delete pendingCalls[c.b];delete calls[d.callId];broadcastPresence(c.a);broadcastPresence(c.b);
       /* Caller cut / decline: maru phone ring udane stop aaga cancel FCM (WS illanaalum) */
@@ -835,7 +884,7 @@ const server=http.createServer((req,res)=>{
         if(pg)await q('UPDATE soul_messages SET delivered_at=$1 WHERE id=$2',[m.delivered_at,m.id]);
         push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}}catch(e){}}
     return send(res,200,coinsAfter===null?{message:m}:{message:m,coins:coinsAfter})}
-  if(url==='/gift'&&me){const PRICES={pizza:150,burger:120,fries:50,hotdog:60,sandwich:70,taco:80,burrito:90,sushi:300,ramen:180,pasta:160,salad:60,soup:50,steak:1000,chicken:200,shrimp:250,dumpling:100,curry:120,biryani:150,dosa:50,pancakes:70,waffle:80,donut:40,cupcake:50,cake:500,cookie:30,chocolate:40,candy:20,lollipop:20,icecream:50,sundae:80,pudding:60,pie:100,croissant:60,pretzel:40,popcorn:50,cheese:70,egg:40,bacon:90,avocado:80,strawberry:60,mango:70,banana:30,apple:40,grapes:50,watermelon:60,pineapple:70,coffee:40,bubbletea:80,juice:40,milkshake:70};const u=await getUser(me);if(!u||u.gender!=='Male')return send(res,403,{error:'Gifts are sent from the male side'});
+  if(url==='/gift'&&me){const PRICES={pizza:150,burger:120,fries:50,hotdog:60,sandwich:70,taco:80,burrito:90,sushi:300,ramen:180,pasta:160,salad:60,soup:50,steak:1000,chicken:200,shrimp:250,dumpling:100,curry:120,biryani:150,dosa:50,pancakes:70,waffle:80,donut:40,cupcake:50,cake:500,cookie:30,chocolate:40,candy:20,lollipop:20,icecream:50,sundae:80,pudding:60,pie:100,croissant:60,pretzel:40,popcorn:50,cheese:70,egg:40,bacon:90,avocado:80,strawberry:60,mango:70,banana:30,apple:40,grapes:50,watermelon:60,pineapple:70,coffee:40,bubbletea:80,juice:40,milkshake:70,chocolates:300,teddy:500,flowers:250,perfume:750,ring:1000,watch:1000};const u=await getUser(me);if(!u||u.gender!=='Male')return send(res,403,{error:'Gifts are sent from the male side'});
     const foodId=String(d.food||'').split(',')[0].trim().toLowerCase();
     if(d.to==='__cravings_gift_box__'){const items=String(d.food||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
       if(!items.length||items.length>20||items.some(x=>!PRICES[x]))return send(res,400,{error:'Invalid Gift Box foods'});
@@ -863,15 +912,16 @@ const server=http.createServer((req,res)=>{
     const earnAmt=Number((price/6).toFixed(2)); /* gift: female 1/3, 2 Hearts = Rs.1 */
     if(pg){const _er=await q('UPDATE soul_users SET earn=COALESCE(earn,0)+$1,earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),COALESCE(earn,0))+$1 WHERE id=$2 RETURNING earn,earn_lifetime',[earnAmt,to.id]);to.earn=Number(_er[0].earn);to.earn_lifetime=Number(_er[0].earn_lifetime)}
     else{to.earn=Number(to.earn||0)+earnAmt;to.earn_lifetime=Math.max(Number(to.earn_lifetime||0),Number(to.earn||0)-earnAmt)+earnAmt}
-    to.gift_count=Number(to.gift_count||0)+1;to.gift_value=Number(to.gift_value||0)+price;
-    if(pg)await q('UPDATE soul_users SET gift_count=COALESCE(gift_count,0)+1,gift_value=COALESCE(gift_value,0)+$1 WHERE id=$2',[price,to.id]);
+    to.gift_count=Number(to.gift_count||0)+1;to.gift_value=Number(to.gift_value||0)+price;to.cravings=''; /* Gift vandha My Cravings reset */
+    u.gift_sent_count=Number(u.gift_sent_count||0)+1;u.gift_sent_value=Number(u.gift_sent_value||0)+price;
+    if(pg){await q("UPDATE soul_users SET gift_count=COALESCE(gift_count,0)+1,gift_value=COALESCE(gift_value,0)+$1,cravings='' WHERE id=$2",[price,to.id]);await q('UPDATE soul_users SET gift_sent_count=COALESCE(gift_sent_count,0)+1,gift_sent_value=COALESCE(gift_sent_value,0)+$1 WHERE id=$2',[price,me])}
     const t={id:Date.now()+'g'+Math.random().toString(36).slice(2,6),user_id:me,kind:'gift',coins:stock?0:-price,rupees:price*0.5,note:foodId,at:Date.now()};
     const et={id:t.id+'e',user_id:to.id,kind:'gift_earning',coins:0,rupees:earnAmt,note:foodId,at:Date.now()};
     if(pg){await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at])}
     else{db.txns.push(t,et)}
     const _gFirst=String(u.name||'Soul').trim().split(/\s+/)[0]||'Soul';
-    const _FOOD_TXT={pizza:'Pizza 🍕',burger:'Burger 🍔',fries:'Fries 🍟',hotdog:'Hot Dog 🌭',sandwich:'Sandwich 🥪',taco:'Taco 🌮',burrito:'Burrito 🌯',sushi:'Sushi 🍣',ramen:'Ramen 🍜',pasta:'Pasta 🍝',salad:'Salad 🥗',soup:'Soup 🍲',steak:'Steak 🥩',chicken:'Chicken 🍗',shrimp:'Shrimp 🍤',dumpling:'Dumpling 🥟',curry:'Curry 🍛',biryani:'Biryani 🍚',dosa:'Dosa 🫓',pancakes:'Pancakes 🥞',waffle:'Waffle 🧇',donut:'Donut 🍩',cupcake:'Cupcake 🧁',cake:'Cake 🎂',cookie:'Cookie 🍪',chocolate:'Chocolate 🍫',candy:'Candy 🍬',lollipop:'Lollipop 🍭',icecream:'Ice Cream 🍦',sundae:'Sundae 🍨',pudding:'Pudding 🍮',pie:'Pie 🥧',croissant:'Croissant 🥐',pretzel:'Pretzel 🥨',popcorn:'Popcorn 🍿',cheese:'Cheese 🧀',egg:'Egg 🍳',bacon:'Bacon 🥓',avocado:'Avocado 🥑',strawberry:'Strawberry 🍓',mango:'Mango 🥭',banana:'Banana 🍌',apple:'Apple 🍎',grapes:'Grapes 🍇',watermelon:'Melon 🍉',pineapple:'Pineapple 🍍',coffee:'Coffee ☕',bubbletea:'Bubble Tea 🧋',juice:'Juice 🧃',milkshake:'Milkshake 🥤'};
-    push(d.to,{type:'gift',from:me,from_name:_gFirst,coins:price,food:foodId});
+    const _FOOD_TXT={pizza:'Pizza 🍕',burger:'Burger 🍔',fries:'Fries 🍟',hotdog:'Hot Dog 🌭',sandwich:'Sandwich 🥪',taco:'Taco 🌮',burrito:'Burrito 🌯',sushi:'Sushi 🍣',ramen:'Ramen 🍜',pasta:'Pasta 🍝',salad:'Salad 🥗',soup:'Soup 🍲',steak:'Steak 🥩',chicken:'Chicken 🍗',shrimp:'Shrimp 🍤',dumpling:'Dumpling 🥟',curry:'Curry 🍛',biryani:'Biryani 🍚',dosa:'Dosa 🫓',pancakes:'Pancakes 🥞',waffle:'Waffle 🧇',donut:'Donut 🍩',cupcake:'Cupcake 🧁',cake:'Cake 🎂',cookie:'Cookie 🍪',chocolate:'Chocolate 🍫',candy:'Candy 🍬',lollipop:'Lollipop 🍭',icecream:'Ice Cream 🍦',sundae:'Sundae 🍨',pudding:'Pudding 🍮',pie:'Pie 🥧',croissant:'Croissant 🥐',pretzel:'Pretzel 🥨',popcorn:'Popcorn 🍿',cheese:'Cheese 🧀',egg:'Egg 🍳',bacon:'Bacon 🥓',avocado:'Avocado 🥑',strawberry:'Strawberry 🍓',mango:'Mango 🥭',banana:'Banana 🍌',apple:'Apple 🍎',grapes:'Grapes 🍇',watermelon:'Melon 🍉',pineapple:'Pineapple 🍍',coffee:'Coffee ☕',bubbletea:'Bubble Tea 🧋',juice:'Juice 🧃',milkshake:'Milkshake 🥤',chocolates:'Chocolates 🍫',teddy:'Teddy Bear 🧸',flowers:'Flowers 💐',perfume:'Perfume 🧴',ring:'Ring 💍',watch:'Watch ⌚'};
+    push(d.to,{type:'gift',from:me,from_name:_gFirst,coins:price,food:foodId,cravings_reset:true});
     await notify(d.to,_gFirst+' sent you '+(_FOOD_TXT[foodId]||foodId),{kind:'gift',from:me,from_name:_gFirst,food:foodId});
     return send(res,200,{ok:true,coins:u.coins,earn:earnAmt})}
   if(url==='/block'&&me){if(!d.to||String(d.to)===String(me)||!(await getUser(d.to)))return send(res,400,{error:'Invalid user'});

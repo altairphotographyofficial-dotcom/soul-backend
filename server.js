@@ -758,7 +758,7 @@ const server=http.createServer((req,res)=>{
     let list=pg?await q('SELECT * FROM soul_txns WHERE user_id=$1 ORDER BY at DESC LIMIT 50',[me])
       :db.txns.filter(t=>t.user_id===me).reverse();
     const u=await getUser(me);
-    list=list.filter(t=>String(t.kind||'')!=='message'); /* message Hearts deduction chat/wallet-la show aaga koodadhu */
+    /* Male Transaction-la message deduction kaatanum (Hari): 5 messages = -1 Heart record show aagum. Female filter keela adha remove pannum. */
     /* Female earnings transactions: earned amount mattum, Hearts loss illa */
     if(u&&u.gender!=='Male')list=list.filter(t=>Number(t.rupees||0)>0&&Number(t.coins||0)>=0&&/earn|bonus|reward/i.test(String(t.kind||'')));
     return send(res,200,{txns:list})}

@@ -191,8 +191,11 @@ function verificationDecision(input,legacyVerified,gender){const v=(input&&typeo
  if(selfie||frame)return{status:'pending',selfie,frame,seconds,lang,reason:String(v.reason||'auto verification incomplete').slice(0,120)};
  return{status:'pending',selfie:'',frame:'',seconds,lang,reason:String(v.reason||'verification photos not received').slice(0,120)}}
 function femaleSignupVerificationBlocked(gender,verification,legacyVerified){
- if(String(gender||'').toLowerCase()!=='female')return false;
- return verificationDecision(verification,legacyVerified,gender).status!=='approved'}
+ /* v12.25 (Hari): record -> Admin approve -> badge. Voice clear illa /
+    doubt / mismatch-na account create aagum, verify_status='pending',
+    verification record Admin dashboard-la varum. Admin approve pannina
+    mattum Verified badge; clear match mattum auto-approved. */
+ return false}
 async function saveVerification(u,ver){if(!ver||(!ver.selfie&&!ver.frame&&ver.status==='approved'))return null;
  const r={id:Date.now()+'v'+Math.random().toString(36).slice(2,8),user_id:String(u.id),selfie:ver.selfie||'',frame:ver.frame||'',status:ver.status,reason:ver.reason||'',seconds:ver.seconds||0,lang:ver.lang||u.lang||'',at:Date.now(),reviewed_at:0};
  try{if(pg){await q('CREATE TABLE IF NOT EXISTS soul_verifications(id TEXT PRIMARY KEY,user_id TEXT,selfie TEXT,frame TEXT,status TEXT,reason TEXT,seconds INT,lang TEXT,at BIGINT,reviewed_at BIGINT DEFAULT 0)');

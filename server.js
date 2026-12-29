@@ -731,7 +731,7 @@ const server=http.createServer((req,res)=>{
       await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO UPDATE SET status=$3',[me,d.from,'accepted',Date.now()])}
     else{db.friends.forEach(f=>{if(f.a===d.from&&f.b===me)f.status='accepted'});
       if(!db.friends.find(f=>f.a===me&&f.b===d.from))db.friends.push({a:me,b:d.from,status:'accepted',at:Date.now()})}
-    const meU=await getUser(me);await notify(d.from,String(meU.name||'Soul').trim().split(/\s+/)[0]+' accepted your friend request',{kind:'accepted',from:me,from_name:String(meU.name||'Soul').trim().split(/\s+/)[0]});
+    const meU=await getUser(me);await notify(d.from,String(meU.name||'Soul').trim().split(/\s+/)[0]+' is now your friend',{kind:'accepted',from:me,from_name:String(meU.name||'Soul').trim().split(/\s+/)[0]});
     return send(res,200,{ok:true})}
   if(url==='/friends/decline'&&me){
     if(pg)await q("DELETE FROM soul_friends WHERE a=$1 AND b=$2 AND status='pending'",[d.from,me]);

@@ -62,7 +62,7 @@ function presenceOfUser(u){if(!u)return'offline';
  if(isBusyUser(u)||inCallUser(u.id))return'busy'; /* call pesitu irundha Available Souls-la varakoodadhu */
  const _src=presenceSource(u),at=_src.at,st=_src.state;
  if(st==='offline')return'offline'; /* logout = udane red, away illa */
- const fresh=at&&Date.now()-at<=60000&&st&&st!=='background'; /* heartbeat 5 sec; net slow aanaalum 1 min vara green */
+ const fresh=at&&Date.now()-at<=90000&&st&&st!=='background'; /* v12.86 heartbeat 5 sec; net slow aanaalum 90 sec vara green, Available Souls profile maraiya koodadhu */
  if(fresh)return'available'; /* app ulla active = green */
  if(at&&Date.now()-at<=1800000)return'away'; /* veliya / heartbeat miss: 30 min vara yellow */
  return'offline'} /* 30 min inactive / logout = red */

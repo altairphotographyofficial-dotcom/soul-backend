@@ -754,7 +754,8 @@ const server=http.createServer((req,res)=>{
       await q('INSERT INTO soul_friends VALUES($1,$2,$3,$4) ON CONFLICT(a,b) DO UPDATE SET status=$3',[me,d.from,'accepted',Date.now()])}
     else{db.friends.forEach(f=>{if(f.a===d.from&&f.b===me)f.status='accepted'});
       if(!db.friends.find(f=>f.a===me&&f.b===d.from))db.friends.push({a:me,b:d.from,status:'accepted',at:Date.now()})}
-        /* v12.29 Hari: 'is now your friend' notification venaam */
+    const _meU=await getUser(me);const _first=String((_meU&&_meU.name)||'Soul').trim().split(/\s+/)[0]||'Soul';
+    await notify(d.from,_first+' accepted your friend request',{kind:'friend_accepted',from:me,from_name:_first}); /* v12.88 Hari: accept aana centre small premium popup (name + Accepted); bell list-la varadhu */
     return send(res,200,{ok:true})}
   if(url==='/friends/decline'&&me){
     if(pg)await q("DELETE FROM soul_friends WHERE a=$1 AND b=$2 AND status='pending'",[d.from,me]);
@@ -1248,7 +1249,7 @@ const server=http.createServer((req,res)=>{
     else if(d.action==='restore'){u.account_status='active';
       if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id);
       await notify(u.id,'Your Souls account has been restored. Welcome back!')}
-    else if(d.action==='suspend'){u.account_status='suspended';u.avail='off'}
+    else if(d.action==='suspend'){u.account_status='suspended';u.avail='off';await saveUser(u);await notify(u.id,'Your account is suspended by Admin. Please contact Help & Support.',{kind:'account_suspended'});return send(res,200,{ok:true,account_status:u.account_status})} /* v12.88 Hari: suspend udane app-la centre popup + auto logout */
     else return send(res,400,{error:'invalid action'});
     await saveUser(u);return send(res,200,{ok:true,account_status:u.account_status})}
   if(url==='/admin/accounts'){

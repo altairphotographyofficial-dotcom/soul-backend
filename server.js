@@ -239,7 +239,7 @@ async function setResetCode(u,code,at){
  u.reset_code=code||'';u.reset_at=at||0}
 async function notify(userId,text,meta){const n={id:Date.now()+Math.random()+'',user_id:userId,text,at:Date.now(),from_id:(meta&&meta.from)||'',kind:(meta&&meta.kind)||'',food:(meta&&meta.food)||''};
  if(pg)await q('INSERT INTO soul_notifs(id,user_id,text,at,from_id,kind,food) VALUES($1,$2,$3,$4,$5,$6,$7)',[n.id,userId,text,n.at,n.from_id,n.kind,n.food]);else db.notifs.push(n);
- push(userId,Object.assign({type:'notif',text},meta?{notif_kind:meta.kind||'',from:meta.from||'',from_name:meta.from_name||'',food:meta.food||''}:{}));
+ push(userId,Object.assign({type:'notif',text,notif_id:n.id,notif_at:n.at},meta?{notif_kind:meta.kind||'',from:meta.from||'',from_name:meta.from_name||'',food:meta.food||'',amount:meta.amount||''}:{}));
  /* App veliya irundha phone notification-um varanum (friend request/missed
     call/withdraw ellaame). App ulla service suppress pannum. */
  try{const u=await getUser(userId);
@@ -247,7 +247,7 @@ async function notify(userId,text,meta){const n={id:Date.now()+Math.random()+'',
    /* Friend request data-only: service View action-oda notification build pannum.
       Matha notif notification payload-oda system tray-la varum. */
    await sendFcmCall(u,Object.assign({type:'notif',text,at:n.at,ttl:'3600s',
-    notif_kind:meta&&meta.kind||'',from:meta&&meta.from||'',from_name:meta&&meta.from_name||'',peer:meta&&meta.from||'',food:meta&&meta.food||''},
+    notif_kind:meta&&meta.kind||'',notif_id:n.id,amount:meta&&meta.amount||'',from:meta&&meta.from||'',from_name:meta&&meta.from_name||'',peer:meta&&meta.from||'',food:meta&&meta.food||''},
     _isReq?{}:{notif_title:'Souls',notif_body:text}))}}catch(e){}}
 function maskEmail(v){const e=String(v||'').trim().toLowerCase(),a=e.indexOf('@');if(a<1)return'';return e[0]+'***'+e.slice(a)}
 let _emailCfg=null;
@@ -912,7 +912,28 @@ const server=http.createServer((req,res)=>{
     const c=calls[d.callId];if(!c)return send(res,404,{error:'call not found'});if(c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
     c.lastAlive=Date.now();if(!c.answered){const u0=await getUser(me);return send(res,200,{ok:true,charged:0,coins:u0.coins,earn:Number(u0.earn||0),mins:0,earn_amount:0,answered:false})}
     const settled=await settleCallBilling(c);
-    const u=await getUser(me);return send(res,200,{ok:true,charged:settled.due,coins:u.coins,earn:Number(u.earn||0),mins:settled.mins,earn_amount:settled.earnTotal})}
+    /* v12.67 Hari: male Hearts finish aana call automatic cut.
+       Full minute settle aanadhuku apram adutha minute-ku Hearts
+       (illa free video mins) illana server-e call end pannum —
+       male app countdown cut panna thavarinaalum female side-um
+       free-a continue aagaadhu. 14 Hearts audio: 1 min settle,
+       balance 4, adutha minute mudiyaadhu -> cut. */
+    let heartsFinished=false;
+    const payer=settled.payer;
+    if(settled.mins>=1&&payer&&payer.gender==='Male'){
+      const rate=maleHeartsRate(c.kind);
+      const afford=(c.kind==='video'?Number(payer.free_video_mins||0):0)+Math.floor(Math.max(0,Number(payer.coins||0))/rate);
+      if(afford<=0)heartsFinished=true;
+    }
+    if(heartsFinished&&calls[d.callId]){
+      const x=calls[d.callId];delete calls[d.callId];delete pendingCalls[x.a];delete pendingCalls[x.b];
+      try{const log={id:newId(),a:x.a,b:x.b,kind:x.kind,status:'completed',at:Date.now(),hearts_deducted:x.charged||0,earn_amount:Number(x.earnPaid||0)};
+       if(pg)await q('INSERT INTO soul_calllogs(id,a,b,kind,status,at,hearts_deducted,earn_amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[log.id,log.a,log.b,log.kind,log.status,log.at,log.hearts_deducted,log.earn_amount]);else db.calllogs.push(log)}catch(e){}
+      push(x.a,{type:'call_ended',callId:d.callId,reason:'hearts_finished'});
+      push(x.b,{type:'call_ended',callId:d.callId,reason:'hearts_finished'});
+      broadcastPresence(x.a);broadcastPresence(x.b);
+    }
+    const u=await getUser(me);return send(res,200,{ok:true,charged:settled.due,coins:u.coins,earn:Number(u.earn||0),mins:settled.mins,earn_amount:settled.earnTotal,hearts_finished:heartsFinished})}
   if(url==='/call/end'&&me){let c=calls[d.callId];
     if(c&&c.a!==me&&c.b!==me)return send(res,403,{error:'not your call'});
     if(!c&&!d.callId){for(const id in calls){const x=calls[id];if(x.a===me||x.b===me){delete calls[id];delete pendingCalls[x.a];delete pendingCalls[x.b];
@@ -1167,7 +1188,7 @@ const server=http.createServer((req,res)=>{
       if(!_up.length)return send(res,409,{error:'Already processed'})}
     if(w.status==='rejected'&&u){if(pg){await q('UPDATE soul_users SET earn=COALESCE(earn,0)+$1 WHERE id=$2',[amount,u.id])}
       else u.earn=Math.round((Number(u.earn||0)+amount)*100)/100}
-    if(u)await notify(u.id,w.status==='paid'?'Your ₹'+amount.toFixed(2)+' withdraw payment was sent to your UPI ID.':'Your ₹'+amount.toFixed(2)+' withdraw request was rejected by Team. Amount returned to your earnings.');
+    if(u)await notify(u.id,w.status==='paid'?'Withdraw completed. ₹'+amount.toFixed(2)+' has been transferred to your UPI ID.':'Your ₹'+amount.toFixed(2)+' withdraw request was rejected by Team. Amount returned to your earnings.',{kind:w.status==='paid'?'withdraw_paid':'withdraw_rejected',amount}); /* v12.64 Hari: paid-na app-la Withdraw Completed green popup */
     await logActivity(w.user_id,'withdraw','Admin '+w.status+' UPI withdraw Rs.'+amount);
     return send(res,200,{ok:true,status:w.status})}
   if(url==='/admin/account'){

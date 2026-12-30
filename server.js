@@ -678,7 +678,7 @@ const server=http.createServer((req,res)=>{
     try{if(pg)await q('INSERT INTO soul_withdrawals VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[w.id,w.user_id,w.amount,w.method,w.upi_id,w.status,w.at,0]);
      else db.withdrawals.push(w)}catch(e){u.earn=Math.round((Number(u.earn||0)+amount)*100)/100;await saveUser(u);return send(res,500,{error:'Withdraw request could not be saved. Please try again.'})}
     await logActivity(me,'withdraw','UPI withdraw request Rs.'+amount+' — Admin review pending');
-    await notify(me,'Your ₹'+amount.toFixed(2)+' UPI withdraw request was sent to Team. Payment will be sent after approval.');
+    await notify(me,'Your ₹'+amount.toFixed(2)+' withdraw request was sent. Within 7 working days, the amount will be credited to your account.',{kind:'withdraw_request',amount}); /* v12.81 Hari: Team-approval wording illa, 7 working days dhaan */
     return send(res,200,{ok:true,withdrawal:{id:w.id,amount,status:'pending'},earn:Number(u.earn||0)})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'User not found'});
     return send(res,200,{user:pub(u,true,null,true)})}
@@ -1105,9 +1105,14 @@ const server=http.createServer((req,res)=>{
     /* v12.55 Hari: receive aana udane female wallet-la add pannaadha.
        Gift Cravings Received-la pending-a irukkum; ava Convert to Money
        click pannina mattum /gifts/convert indha amount-a wallet-ku add pannum. */
-    to.gift_count=Number(to.gift_count||0)+1;to.gift_value=Number(to.gift_value||0)+price;to.cravings=''; /* Gift vandha My Cravings reset */
+    /* v12.82 Hari: gift vandha ella Cravings-um reset aaga koodadhu.
+       Andha gift Cravings list-la irundha adhu mattum minus (20 -> 19).
+       Zero aana Add Cravings notification pogum. */
+    const _crBefore=String(to.cravings||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+    const _crAfter=_crBefore.filter(x=>x!==foodId);
+    to.gift_count=Number(to.gift_count||0)+1;to.gift_value=Number(to.gift_value||0)+price;to.cravings=_crAfter.join(',');
     u.gift_sent_count=Number(u.gift_sent_count||0)+1;u.gift_sent_value=Number(u.gift_sent_value||0)+price;
-    if(pg){await q("UPDATE soul_users SET gift_count=COALESCE(gift_count,0)+1,gift_value=COALESCE(gift_value,0)+$1,cravings='' WHERE id=$2",[price,to.id]);await q('UPDATE soul_users SET gift_sent_count=COALESCE(gift_sent_count,0)+1,gift_sent_value=COALESCE(gift_sent_value,0)+$1 WHERE id=$2',[price,me])}
+    if(pg){await q("UPDATE soul_users SET gift_count=COALESCE(gift_count,0)+1,gift_value=COALESCE(gift_value,0)+$1,cravings=$2 WHERE id=$3",[price,_crAfter.join(','),to.id]);await q('UPDATE soul_users SET gift_sent_count=COALESCE(gift_sent_count,0)+1,gift_sent_value=COALESCE(gift_sent_value,0)+$1 WHERE id=$2',[price,me])}
     const t={id:Date.now()+'g'+Math.random().toString(36).slice(2,6),user_id:me,kind:'gift',coins:stock?0:-price,rupees:price*0.5,note:foodId,at:Date.now()};
     const et={id:t.id+'e',user_id:to.id,kind:'gift_pending',coins:0,rupees:earnAmt,note:foodId,at:Date.now()};
     if(pg){await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,t.user_id,t.kind,t.coins,t.rupees,t.note,t.at]);await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[et.id,et.user_id,et.kind,et.coins,et.rupees,et.note,et.at])}
@@ -1122,8 +1127,9 @@ const server=http.createServer((req,res)=>{
       else db.messages.push(_gm)}catch(e){}
     const _gFirst=String(u.name||'Soul').trim().split(/\s+/)[0]||'Soul';
     const _FOOD_TXT={pizza:'Pizza 🍕',burger:'Burger 🍔',fries:'Fries 🍟',hotdog:'Hot Dog 🌭',sandwich:'Sandwich 🥪',taco:'Taco 🌮',burrito:'Burrito 🌯',sushi:'Sushi 🍣',ramen:'Ramen 🍜',pasta:'Pasta 🍝',salad:'Salad 🥗',soup:'Soup 🍲',steak:'Steak 🥩',chicken:'Chicken 🍗',shrimp:'Shrimp 🍤',dumpling:'Dumpling 🥟',curry:'Curry 🍛',biryani:'Biryani 🍚',dosa:'Dosa 🫓',pancakes:'Pancakes 🥞',waffle:'Waffle 🧇',donut:'Donut 🍩',cupcake:'Cupcake 🧁',cake:'Cake 🎂',cookie:'Cookie 🍪',chocolate:'Chocolate 🍫',candy:'Candy 🍬',lollipop:'Lollipop 🍭',icecream:'Ice Cream 🍦',sundae:'Sundae 🍨',pudding:'Pudding 🍮',pie:'Pie 🥧',croissant:'Croissant 🥐',pretzel:'Pretzel 🥨',popcorn:'Popcorn 🍿',cheese:'Cheese 🧀',egg:'Egg 🍳',bacon:'Bacon 🥓',avocado:'Avocado 🥑',strawberry:'Strawberry 🍓',mango:'Mango 🥭',banana:'Banana 🍌',apple:'Apple 🍎',grapes:'Grapes 🍇',watermelon:'Melon 🍉',pineapple:'Pineapple 🍍',coffee:'Coffee ☕',bubbletea:'Bubble Tea 🧋',juice:'Juice 🧃',milkshake:'Milkshake 🥤',chocolates:'Chocolates 🍫',teddy:'Teddy Bear 🧸',flowers:'Flowers 💐',perfume:'Perfume 🧴',ring:'Ring 💍',watch:'Watch ⌚',rose:'Rose 🌹',tulip:'Tulip 🌷',sunflower:'Sunflower 🌻',blossom:'Blossom 🌸',hibiscus:'Hibiscus 🌺',lotus:'Lotus 🪷',peach:'Peach 🍑',cherries:'Cherries 🍒',blueberries:'Blueberries 🫐',kiwi:'Kiwi 🥝',lemon:'Lemon 🍋',orange:'Orange 🍊',pear:'Pear 🍐',coconut:'Coconut 🥥',carrot:'Carrot 🥕',corn:'Corn 🌽',honey:'Honey 🍯',tea:'Tea 🍵',baguette:'Baguette 🥖',lobster:'Lobster 🦞',crab:'Crab 🦀',bento:'Bento Box 🍱',riceball:'Rice Ball 🍙',dango:'Dango 🍡',shavedice:'Shaved Ice 🍧',loveletter:'Love Letter 💌',ribbon:'Ribbon 🎀',redheart:'Red Heart ❤️',sparklingheart:'Sparkling Heart 💖',heartgift:'Heart Gift 💝',heartarrow:'Heart Arrow 💘',moon:'Moon 🌙',star:'Star ⭐',glowingstar:'Glowing Star 🌟',butterfly:'Butterfly 🦋',dove:'Dove 🕊️',bunny:'Bunny 🐰',kitten:'Kitten 🐱',puppy:'Puppy 🐶',unicorn:'Unicorn 🦄',crown:'Crown 👑',handbag:'Handbag 👜',heels:'Heels 👠',dress:'Dress 👗',sunglasses:'Sunglasses 🕶️',headphones:'Headphones 🎧',silverheart:'Silver Heart 🩶',goldheart:'Gold Heart 💛',diamondheart:'Diamond Heart 💎',platinumheart:'Platinum Heart 🤍',gemstoneheart:'Gemstone Heart 💠'};
-    push(d.to,{type:'gift',from:me,from_name:_gFirst,coins:price,food:foodId,cravings_reset:true});
+    push(d.to,{type:'gift',from:me,from_name:_gFirst,coins:price,food:foodId,cravings:_crAfter.join(','),cravings_left:_crAfter.length});
     await notify(d.to,_gFirst+' sent you '+(_FOOD_TXT[foodId]||foodId),{kind:'gift',from:me,from_name:_gFirst,food:foodId});
+    if(_crBefore.length&&!_crAfter.length)await notify(d.to,'Your Cravings are complete. Add Cravings to pick 20 new favourite gifts.',{kind:'cravings_empty'});
     return send(res,200,{ok:true,coins:u.coins,earn:0,pending_earn:earnAmt})}
   if(url==='/block'&&me){if(!d.to||String(d.to)===String(me)||!(await getUser(d.to)))return send(res,400,{error:'Invalid user'});
     for(const id in calls){const c=calls[id];if(!c.answered&&((c.a===me&&c.b===d.to)||(c.b===me&&c.a===d.to))){delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(d.to,{type:'call_ended',callId:id})}}

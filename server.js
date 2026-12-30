@@ -799,7 +799,7 @@ const server=http.createServer((req,res)=>{
     if(pg)await q('INSERT INTO soul_txns VALUES($1,$2,$3,$4,$5,$6,$7)',[t.id,me,t.kind,coins,d.rupees,'demo',t.at]);
     else db.txns.push(t);
     await logActivity(me,'purchase','Heart pack Rs.'+d.rupees+' ('+coins+' Hearts)');
-    return send(res,200,{ok:true,coins:u.coins,demo:true})}
+    return send(res,200,{ok:true,coins:u.coins,hearts_added:coins,demo:true})}
   if(url==='/gifts/received'&&me){
     /* v12.69 Hari: sila gift Cravings Received-la varala. Cause: list
        __GIFT__ chat message-la irundhu mattum vandhuchu; andha message
@@ -1065,7 +1065,7 @@ const server=http.createServer((req,res)=>{
          push(me,{type:'message_delivered',id:m.id,by:d.to,at:m.delivered_at})}})
        .catch(()=>{})}
     return send(res,200,coinsAfter===null?{message:m}:{message:m,coins:coinsAfter})}
-  if(url==='/gift'&&me){const PRICES={pizza:150,burger:120,fries:50,hotdog:60,sandwich:70,taco:80,burrito:90,sushi:300,ramen:180,pasta:160,salad:60,soup:50,steak:1000,chicken:200,shrimp:250,dumpling:100,curry:120,biryani:150,dosa:50,pancakes:70,waffle:80,donut:40,cupcake:50,cake:500,cookie:30,chocolate:40,candy:20,lollipop:20,icecream:50,sundae:80,pudding:60,pie:100,croissant:60,pretzel:40,popcorn:50,cheese:70,egg:40,bacon:90,avocado:80,strawberry:60,mango:70,banana:30,apple:40,grapes:50,watermelon:60,pineapple:70,coffee:40,bubbletea:80,juice:40,milkshake:70,chocolates:300,teddy:500,flowers:250,perfume:750,ring:1000,watch:1000,rose:150,tulip:120,sunflower:120,blossom:100,hibiscus:100,lotus:200,peach:60,cherries:80,blueberries:90,kiwi:70,lemon:30,orange:40,pear:50,coconut:60,carrot:40,corn:50,honey:100,tea:40,baguette:60,lobster:600,crab:500,bento:300,riceball:80,dango:70,shavedice:60,loveletter:150,ribbon:100,redheart:100,sparklingheart:200,heartgift:300,heartarrow:250,moon:200,star:150,glowingstar:250,butterfly:150,dove:200,bunny:300,kitten:300,puppy:300,unicorn:500,crown:1500,handbag:1000,heels:800,dress:1000,sunglasses:600,headphones:800,silverheart:500,goldheart:1000,diamondheart:2000,platinumheart:5000,gemstoneheart:10000};const u=await getUser(me);if(!u||u.gender!=='Male')return send(res,403,{error:'Gifts are sent from the male side'});
+  if(url==='/gift'&&me){const PRICES={pizza:150,burger:120,fries:50,hotdog:60,sandwich:70,taco:80,burrito:90,sushi:300,ramen:180,pasta:160,salad:60,soup:50,steak:1000,chicken:200,shrimp:250,dumpling:100,curry:120,biryani:150,dosa:50,pancakes:70,waffle:80,donut:40,cupcake:50,cake:500,cookie:30,chocolate:40,candy:20,lollipop:20,icecream:50,sundae:80,pudding:60,pie:100,croissant:60,pretzel:40,popcorn:50,cheese:70,egg:40,bacon:90,avocado:80,strawberry:60,mango:70,banana:30,apple:40,grapes:50,watermelon:60,pineapple:70,coffee:40,bubbletea:80,juice:40,milkshake:70,chocolates:300,teddy:500,flowers:250,perfume:750,ring:1000,watch:1000,rose:150,tulip:120,sunflower:120,blossom:100,hibiscus:100,lotus:200,peach:60,cherries:80,blueberries:90,kiwi:70,lemon:30,orange:40,pear:50,coconut:60,carrot:40,corn:50,honey:100,tea:40,baguette:60,lobster:600,crab:500,bento:300,riceball:80,dango:70,shavedice:60,loveletter:150,ribbon:100,redheart:100,sparklingheart:200,heartgift:300,heartarrow:250,moon:200,star:150,glowingstar:250,butterfly:150,dove:200,bunny:300,kitten:300,puppy:300,unicorn:500,crown:1500,handbag:1000,heels:800,dress:1000,sunglasses:600,headphones:800,silverheart:1000,goldheart:2000,diamondheart:5000,platinumheart:10000,gemstoneheart:20000};const u=await getUser(me);if(!u||u.gender!=='Male')return send(res,403,{error:'Gifts are sent from the male side'});
     const foodId=String(d.food||'').split(',')[0].trim().toLowerCase();
     if(d.to==='__cravings_gift_box__'){const items=String(d.food||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
       if(!items.length||items.length>20||items.some(x=>!PRICES[x]))return send(res,400,{error:'Invalid Gift Box foods'});
@@ -1077,7 +1077,7 @@ const server=http.createServer((req,res)=>{
       return send(res,200,{ok:true,coins:u.coins})}
     if(!PRICES[foodId])return send(res,400,{error:'Invalid gift'});
     const price=PRICES[foodId],stock=!!d.stock,to=await getUser(d.to);
-    if(stock)return send(res,403,{error:'Cravings Gift Box is show only. Gifts cannot be sent from the Gift Box.'}); /* v12.73 Hari: Gift Box show only */
+    /* v12.76 Hari: Gift Box gift send panna mudiyum; keela stock ledger verify irukku, Hearts deduct illa */
     if(!to||String(d.to)===String(me)||to.gender==='Male')return send(res,404,{error:'Soul account not found'});
     if(to.account_status==='suspended'||to.account_status==='deleted'||to.account_status==='delete_requested')return send(res,403,{error:'Unavailable'});
     if(await isBlockedPair(me,d.to))return send(res,403,{error:'Blocked'});
@@ -1091,7 +1091,7 @@ const server=http.createServer((req,res)=>{
       if(_bought-_sentStock<1)return send(res,403,{error:'This gift is not in your Cravings Gift Box'})}
     else{if(pg){const rows=await q('UPDATE soul_users SET coins=coins-$1 WHERE id=$2 AND coins>=$1 RETURNING coins',[price,me]);if(!rows.length)return send(res,402,{error:'Not enough Hearts. Please recharge'});u.coins=Number(rows[0].coins)}
       else{if(Number(u.coins||0)<price)return send(res,402,{error:'Not enough Hearts. Please recharge'});u.coins=Number(u.coins)-price}}
-    const earnAmt=Number((price*0.15).toFixed(2)); /* gift split: female 30%, company 70%; 2 Hearts = Rs.1, so female Rs. = price/2*0.30 */
+    const _femalePct=(foodId==='platinumheart'||foodId==='gemstoneheart')?0.40:0.30;const earnAmt=Number((price*0.5*_femalePct).toFixed(2)); /* v12.75 Hari: normal + Silver/Gold/Diamond female 30% company 70%; Platinum/Gemstone female 40% company 60%; 2 Hearts = Rs.1 */
     /* v12.55 Hari: receive aana udane female wallet-la add pannaadha.
        Gift Cravings Received-la pending-a irukkum; ava Convert to Money
        click pannina mattum /gifts/convert indha amount-a wallet-ku add pannum. */
@@ -1262,33 +1262,39 @@ const server=http.createServer((req,res)=>{
     purchases=purchases.map(t=>({name:(_byId[t.user_id]||{}).name||t.user_id,gender:(_byId[t.user_id]||{}).gender||'',rupees:Number(t.rupees||0),coins:Number(t.coins||0),at:Number(t.at),note:t.note||''}));
     const _ist=Date.now()+19800000,_dayStart=Math.floor(_ist/86400000)*86400000-19800000;
     const _today=t=>activity.filter(a=>a.type===t&&a.at>=_dayStart).length;
-    /* v12.71 Hari: Admin dashboard gift profit split bar.
-       Gift split proper-a: female 30%, company 70%.
+    /* v12.75 Hari: Admin gift profit split.
+       Normal + Silver/Gold/Diamond: female 30%, company 70%.
+       Platinum/Gemstone: female 40%, company 60%.
        soul_txns 'gift' rupees = total gift value (Hearts/2).
-       'gift_pending' rupees = female 30% innum convert aagala.
-       'gift_earning' rupees = female 30% convert aayachu.
-       Company profit = total value - female 30% (= 70%). */
+       'gift_pending'/'gift_earning' rupees = female share.
+       Company profit ovvoru gift total - female share; fixed 70/30
+       formula Platinum/Gemstone-ku use panna koodadhu. */
     const _r2=v=>Number(Number(v||0).toFixed(2));
+    const _giftFemalePct=note=>(note==='platinumheart'||note==='gemstoneheart')?0.40:0.30;
     const _giftAgg=async since=>{
       const rows=pg?await q("SELECT kind,COUNT(*)::int c,COALESCE(SUM(rupees),0) s FROM soul_txns WHERE kind IN ('gift','gift_pending','gift_earning') AND at>=$1 GROUP BY kind",[since])
         :['gift','gift_pending','gift_earning'].map(k=>{const l=db.txns.filter(t=>t.kind===k&&Number(t.at||0)>=since);return{kind:k,c:l.length,s:l.reduce((a,t)=>a+Number(t.rupees||0),0)}});
+      const linked=pg?await q("SELECT e.kind,e.note,COALESCE(SUM(e.rupees),0) female_rs,COALESCE(SUM(s.rupees),0) total_rs FROM soul_txns e LEFT JOIN soul_txns s ON s.id=left(e.id,length(e.id)-1) AND s.kind='gift' WHERE e.kind IN ('gift_pending','gift_earning') AND e.at>=$1 GROUP BY e.kind,e.note",[since])
+        :(()=>{const map={};db.txns.filter(t=>(t.kind==='gift_pending'||t.kind==='gift_earning')&&Number(t.at||0)>=since).forEach(e=>{const key=e.kind+'|'+e.note;const sender=db.txns.find(t=>t.id===String(e.id).slice(0,-1)&&t.kind==='gift');if(!map[key])map[key]={kind:e.kind,note:e.note,female_rs:0,total_rs:0};map[key].female_rs+=Number(e.rupees||0);map[key].total_rs+=Number((sender||{}).rupees||0)});return Object.values(map)})();
       const m={};rows.forEach(r=>m[r.kind]={c:Number(r.c||0),s:Number(r.s||0)});
       const totalValue=_r2((m.gift||{}).s),femaleConverted=_r2((m.gift_earning||{}).s),femalePending=_r2((m.gift_pending||{}).s);
       const femaleTotal=_r2(femaleConverted+femalePending);
+      const linkedTotal=kind=>_r2(linked.filter(r=>r.kind===kind).reduce((a,r)=>a+(Number(r.total_rs||0)>0?Number(r.total_rs):Number(r.female_rs||0)/_giftFemalePct(r.note)),0));
+      const convertedTotal=linkedTotal('gift_earning'),pendingTotal=linkedTotal('gift_pending');
       return{gift_count:(m.gift||{}).c||0,total_value:totalValue,
-        female_percent:30,company_percent:70,
+        split_label:'Normal 30/70 · Platinum/Gemstone 40/60',
         female_total:femaleTotal,female_converted:femaleConverted,converted_count:(m.gift_earning||{}).c||0,
         female_pending:femalePending,pending_count:(m.gift_pending||{}).c||0,
         company_profit:_r2(Math.max(0,totalValue-femaleTotal)),
-        company_profit_converted:_r2(femaleConverted*70/30),
-        company_profit_pending:_r2(femalePending*70/30)}};
+        company_profit_converted:_r2(Math.max(0,convertedTotal-femaleConverted)),
+        company_profit_pending:_r2(Math.max(0,pendingTotal-femalePending))}};
     let gift_profit=null,gift_recent=[];
     try{gift_profit=await _giftAgg(0);gift_profit.today=await _giftAgg(_dayStart);
-      const _gr=pg?await q("SELECT e.kind,e.note,e.rupees,e.at,e.user_id AS to_id,s.user_id AS from_id FROM soul_txns e LEFT JOIN soul_txns s ON s.id=left(e.id,length(e.id)-1) AND s.kind='gift' WHERE e.kind IN ('gift_pending','gift_earning') ORDER BY e.at DESC LIMIT 50")
-        :db.txns.filter(t=>t.kind==='gift_pending'||t.kind==='gift_earning').slice(-50).reverse().map(e=>{const st=db.txns.find(t=>t.id===String(e.id).slice(0,-1)&&t.kind==='gift');return{kind:e.kind,note:e.note,rupees:e.rupees,at:e.at,to_id:e.user_id,from_id:st?st.user_id:''}});
-      gift_recent=_gr.map(e=>{const f=_r2(e.rupees);return{food:String(e.note||''),from:(_byId[e.from_id]||{}).name||'Soul',to:(_byId[e.to_id]||{}).name||'Soul',
-        female_rs:f,total_rs:_r2(f/0.3),company_rs:_r2(f*70/30),converted:e.kind==='gift_earning',at:Number(e.at||0)}});
-    }catch(e){gift_profit={gift_count:0,total_value:0,female_percent:30,company_percent:70,female_total:0,female_converted:0,converted_count:0,female_pending:0,pending_count:0,company_profit:0,company_profit_converted:0,company_profit_pending:0,today:null}}
+      const _gr=pg?await q("SELECT e.kind,e.note,e.rupees,e.at,e.user_id AS to_id,s.user_id AS from_id,s.rupees AS total_rupees FROM soul_txns e LEFT JOIN soul_txns s ON s.id=left(e.id,length(e.id)-1) AND s.kind='gift' WHERE e.kind IN ('gift_pending','gift_earning') ORDER BY e.at DESC LIMIT 50")
+        :db.txns.filter(t=>t.kind==='gift_pending'||t.kind==='gift_earning').slice(-50).reverse().map(e=>{const st=db.txns.find(t=>t.id===String(e.id).slice(0,-1)&&t.kind==='gift');return{kind:e.kind,note:e.note,rupees:e.rupees,total_rupees:st?st.rupees:0,at:e.at,to_id:e.user_id,from_id:st?st.user_id:''}});
+      gift_recent=_gr.map(e=>{const f=_r2(e.rupees),total=_r2(Number(e.total_rupees||0)>0?Number(e.total_rupees):f/_giftFemalePct(e.note));return{food:String(e.note||''),from:(_byId[e.from_id]||{}).name||'Soul',to:(_byId[e.to_id]||{}).name||'Soul',
+        female_rs:f,total_rs:total,company_rs:_r2(Math.max(0,total-f)),female_percent:Math.round(_giftFemalePct(e.note)*100),company_percent:100-Math.round(_giftFemalePct(e.note)*100),converted:e.kind==='gift_earning',at:Number(e.at||0)}});
+    }catch(e){gift_profit={gift_count:0,total_value:0,split_label:'Normal 30/70 · Platinum/Gemstone 40/60',female_total:0,female_converted:0,converted_count:0,female_pending:0,pending_count:0,company_profit:0,company_profit_converted:0,company_profit_pending:0,today:null}}
     return send(res,200,{activity,purchases,gift_profit,gift_recent,counts:{users:users.length,revenue,online:users.filter(u=>['available','away'].includes(presenceOfUser(u))).length,today_logins:_today('login'),today_logouts:_today('logout'),today_registers:_today('register'),today_purchases:purchases.filter(t=>t.at>=_dayStart).length,
       male:users.filter(u=>u.gender==='Male').length,
       female:users.filter(u=>u.gender==='Female').length},
@@ -1345,13 +1351,13 @@ function stat(label,val,dark){return '<div class="stat'+(dark?' dark':'')+'">'+l
 function rs(v){return 'Rs.'+Number(v||0).toFixed(2)}
 function render(){var d=D;
 out.innerHTML='<p>● PostgreSQL connected · '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+'</p>'
-+'<div class=stats>'+stat('Pending reports',(d.reports||[]).length,1)+stat('Verification pending',(d.verifications||[]).filter(function(v){return v.status==='pending'}).length)+stat('Delete requests',(d.delete_requests||[]).length)+stat('Withdraw pending',(d.withdrawals||[]).filter(function(w){return w.status==='pending'}).length)+stat('Accounts',d.counts.users)+stat('Revenue Rs.',d.counts.revenue)+stat('Gift Profit 70% Rs.',Number((d.gift_profit||{}).company_profit||0).toFixed(2),1)+stat('Online now',d.counts.online||0)+stat('Today logins',d.counts.today_logins||0)+stat('Today logouts',d.counts.today_logouts||0)+stat('New today',d.counts.today_registers||0)+stat('Purchases today',d.counts.today_purchases||0)+'</div>'
++'<div class=stats>'+stat('Pending reports',(d.reports||[]).length,1)+stat('Verification pending',(d.verifications||[]).filter(function(v){return v.status==='pending'}).length)+stat('Delete requests',(d.delete_requests||[]).length)+stat('Withdraw pending',(d.withdrawals||[]).filter(function(w){return w.status==='pending'}).length)+stat('Accounts',d.counts.users)+stat('Revenue Rs.',d.counts.revenue)+stat('Gift Profit Rs.',Number((d.gift_profit||{}).company_profit||0).toFixed(2),1)+stat('Online now',d.counts.online||0)+stat('Today logins',d.counts.today_logins||0)+stat('Today logouts',d.counts.today_logouts||0)+stat('New today',d.counts.today_registers||0)+stat('Purchases today',d.counts.today_purchases||0)+'</div>'
 +'<div class=tabs><button class=on onclick="tab(this,this.dataset.tab)" data-tab="accounts">Accounts</button><button onclick="tab(this,this.dataset.tab)" data-tab="activity">Activity</button><button onclick="tab(this,this.dataset.tab)" data-tab="revenue">Revenue</button><button onclick="tab(this,this.dataset.tab)" data-tab="reports">Reports ('+(d.reports||[]).length+')</button><button onclick="tab(this,this.dataset.tab)" data-tab="deletes">Delete Requests ('+(d.delete_requests||[]).length+')</button><button onclick="tab(this,this.dataset.tab)" data-tab="verify">Verification ('+(d.verifications||[]).filter(function(v){return v.status==='pending'}).length+' pending)</button><button onclick="tab(this,this.dataset.tab)" data-tab="photos">Profile Photos ('+(d.photo_reviews||[]).filter(function(x){return x.status==='pending'}).length+' pending)</button><button onclick="tab(this,this.dataset.tab)" data-tab="withdraw">Withdrawals ('+(d.withdrawals||[]).filter(function(w){return w.status==='pending'}).length+' pending)</button></div>'
 +'<section id=tab-accounts><h2>Accounts</h2><input id=q placeholder="Search by name, phone or ID" style="width:100%" oninput="renderUsers()">'
 +'<div class=bar style="margin:12px 0"><label><input type=checkbox onchange="toggleAll(this.checked)"> Select All</label><span id=selCount>0 selected</span><button class=red onclick="bulk(this.dataset.action)" data-action="delete">Delete Selected</button><button class=green onclick="bulk(this.dataset.action)" data-action="restore">Restore Selected</button></div><div id=users></div></section>'
 +'<section id=tab-activity style="display:none"><h2>Recent Activity</h2>'+((d.activity||[]).length?d.activity.slice(0,80).map(function(a){var icon=a.type==='login'?'🟢 Login':a.type==='logout'?'🔴 Logout':a.type==='register'?'🆕 New User':a.type==='purchase'?'💎 Purchase':a.type==='delete_request'?'🗑️ Delete Request':a.type;return '<div class=row><div><b>'+icon+'</b> — '+esc(a.name)+' ('+esc(a.gender)+')<div class=small>'+esc(a.detail)+' · '+fmt(a.at)+'</div></div></div>'}).join(''):'<p>No activity yet.</p>')+'</section>'
-+'<section id=tab-revenue style="display:none"><h2>Gift Profit — 30% Female / 70% Company</h2>'+(function(){var g=d.gift_profit||{},t=g.today||{};
-var bar='<div style="display:flex;height:34px;border-radius:14px;overflow:hidden;margin:12px 0;font-weight:bold;font-size:14px"><div style="width:30%;background:#e8a7bf;color:#4a1025;display:flex;align-items:center;justify-content:center">Female 30% · '+rs(g.female_total)+'</div><div style="width:70%;background:linear-gradient(135deg,#4a1025,#7b1e3b);color:#ffe9b8;display:flex;align-items:center;justify-content:center">Company Profit 70% · '+rs(g.company_profit)+'</div></div>';
++'<section id=tab-revenue style="display:none"><h2>Gift Profit — Normal 30/70 · Platinum/Gemstone 40/60</h2>'+(function(){var g=d.gift_profit||{},t=g.today||{};
+var _splitTotal=Number(g.female_total||0)+Number(g.company_profit||0),_femaleW=_splitTotal>0?Math.max(18,Math.min(82,Number(g.female_total||0)/_splitTotal*100)):30;var bar='<div style="display:flex;height:34px;border-radius:14px;overflow:hidden;margin:12px 0;font-weight:bold;font-size:14px"><div style="width:'+_femaleW+'%;background:#e8a7bf;color:#4a1025;display:flex;align-items:center;justify-content:center">Female · '+rs(g.female_total)+'</div><div style="width:'+(100-_femaleW)+'%;background:linear-gradient(135deg,#4a1025,#7b1e3b);color:#ffe9b8;display:flex;align-items:center;justify-content:center">Company Profit · '+rs(g.company_profit)+'</div></div>';
 var rows='<div class=row><div><b>Total gifts sent</b><div class=small>'+(g.gift_count||0)+' gifts</div></div><b>'+rs(g.total_value)+' total value</b></div>'
 +'<div class=row><div><b>Converted gifts</b><div class=small>'+(g.converted_count||0)+' gifts convert aayachu</div></div><b>Female '+rs(g.female_converted)+' · Company profit '+rs(g.company_profit_converted)+'</b></div>'
 +'<div class=row><div><b>Pending convert</b><div class=small>'+(g.pending_count||0)+' gifts innum convert aagala</div></div><b>Female '+rs(g.female_pending)+' · Company profit '+rs(g.company_profit_pending)+'</b></div>'

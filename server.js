@@ -617,7 +617,7 @@ const server=http.createServer((req,res)=>{
   let d={};try{d=JSON.parse(body||'{}')}catch(e){}if(!d||typeof d!=='object'||Array.isArray(d))d={};
   const url=req.url.split('?')[0],me=auth(req);
   try{
-  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/gifts/received','/gifts/convert','/wallet/recharge','/wallet/withdraw','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/fcm-token','/logout','/delete-account','/verification/submit','/verification/photos'];
+  const _authRoutes=['/me','/presence','/profile','/users','/friends','/friends/request','/friends/cancel','/friends/accept','/friends/decline','/notifs','/calllogs','/messages','/messages/unread','/messages/seen','/wallet/txns','/gifts/received','/gifts/convert','/wallet/recharge','/wallet/withdraw','/gift','/block','/blocks','/unblock','/report','/call/find','/call/cancel','/call/end','/call/charge','/call/pending','/call/signal','/call/safety-suspend','/fcm-token','/logout','/delete-account','/verification/submit','/verification/photos'];
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(me&&_authRoutes.includes(url)&&url!=='/logout'){const _meU=await getUser(me);
     if(!_meU)return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
@@ -660,7 +660,7 @@ const server=http.createServer((req,res)=>{
     if(prof.dob){const _bd=new Date(prof.dob);if(!isNaN(_bd.getTime())){const _now=new Date();let _da=_now.getFullYear()-_bd.getFullYear();if(_now.getMonth()<_bd.getMonth()||(_now.getMonth()===_bd.getMonth()&&_now.getDate()<_bd.getDate()))_da--;if(_da<18)return send(res,400,{error:'You must be 18 or older'});prof.age=_da}}
     if(prof.age>100)return send(res,400,{error:'Enter a valid age'});
     if(femaleSignupVerificationBlocked(prof.gender,prof.verification,prof.verified))return send(res,403,{error:'Female account verification failed. Please record the voice video and selfie with your own face and voice.',code:'female_verification_failed'});
-    const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
+    const _avOk=v=>/^avatars\/(n[bg]\d{3}\.(webp|jpg)|[bg]\d\d\.jpg)$/.test(String(v||''));
     u={id:newId(),name:prof.name,phone:prof.phone,email:g.email,google_sub:g.sub,
      pass:hashNew(crypto.randomBytes(24).toString('hex')),gender:prof.gender,lang:String(prof.lang||'Tamil').slice(0,40),city:cleanCity(prof.city),bio:'',photo:_avOk(prof.photo)?prof.photo:(_avOk(prof.avatar)?prof.avatar:''),interests:'',age:prof.age,
      dob:prof.dob||((new Date().getFullYear()-prof.age)+'-01-01'),avail:'',coins:50,earn:0,earn_lifetime:0,at:Date.now(),reset_code:'',reset_at:0,
@@ -685,7 +685,7 @@ const server=http.createServer((req,res)=>{
     if(!rateLimit('register:'+clientIp(req),60,3600000))return send(res,429,{error:'Too many sign-up attempts. Please try again later.'});
     const users=await authUsers();
     d.name=String(d.name||'').trim().slice(0,60);d.phone=normPhone(d.phone)||null;d.email=String(d.email||'').trim().toLowerCase();if(d.name.length<3)return send(res,400,{error:'Enter your name'});if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email))return send(res,400,{error:'Enter a valid email address'});if(!d.password||String(d.password).length<6)return send(res,400,{error:'Password minimum 6 characters'});if(!['Male','Female'].includes(d.gender))return send(res,400,{error:'Select gender'});d.age=parseInt(d.age,10);if(!d.age&&d.dob){const _d=new Date(d.dob),_n=new Date();d.age=_n.getFullYear()-_d.getFullYear();if(_n.getMonth()<_d.getMonth()||(_n.getMonth()===_d.getMonth()&&_n.getDate()<_d.getDate()))d.age--}if(d.dob){const _bd=new Date(d.dob);if(isNaN(_bd.getTime()))return send(res,400,{error:'Enter a valid date of birth'});const _now=new Date();let _da=_now.getFullYear()-_bd.getFullYear();if(_now.getMonth()<_bd.getMonth()||(_now.getMonth()===_bd.getMonth()&&_now.getDate()<_bd.getDate()))_da--;if(_da<18)return send(res,400,{error:'You must be 18 or older'});d.age=_da}if(!d.age||d.age<18)return send(res,400,{error:'You must be 18 or older'});if(d.age>100)return send(res,400,{error:'Enter a valid age'});
-    const _avOk2=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));d.avatar=_avOk2(d.avatar)?d.avatar:'';d.photo=_avOk2(d.photo)?d.photo:d.avatar;d.lang=String(d.lang||'Tamil').slice(0,40);d.interests=cleanInterests(d.interests);
+    const _avOk2=v=>/^avatars\/(n[bg]\d{3}\.(webp|jpg)|[bg]\d\d\.jpg)$/.test(String(v||''));d.avatar=_avOk2(d.avatar)?d.avatar:'';d.photo=_avOk2(d.photo)?d.photo:d.avatar;d.lang=String(d.lang||'Tamil').slice(0,40);d.interests=cleanInterests(d.interests);
     const _phoneOwner=d.phone?users.find(x=>normPhone(x.phone)===d.phone):null;
     if(_phoneOwner)return send(res,409,{error:'This mobile number is already registered. Please log in.',existing:true,existing_field:'phone'});
     const _emailOwner=users.find(x=>d.email&&String(x.email||'').trim().toLowerCase()===d.email);
@@ -823,7 +823,7 @@ const server=http.createServer((req,res)=>{
      const _cr=(Array.isArray(d.cravings)?d.cravings:String(d.cravings||'').split(',')).map(x=>String(x).trim().toLowerCase()).filter((x,i,a)=>x&&a.indexOf(x)===i);
      if(_cr.length>20||_cr.some(x=>!_foods.includes(x)))return send(res,400,{error:'Maximum 20 valid Cravings only'});
      u.cravings=_cr.join(',')}
-    if(d.bio!==undefined)u.bio=String(d.bio||'').slice(0,300);if(d.interests!==undefined)u.interests=cleanInterests(d.interests);const _avOk=v=>/^avatars\/(n[bg]\d{3}\.webp|[bg]\d\d\.jpg)$/.test(String(v||''));
+    if(d.bio!==undefined)u.bio=String(d.bio||'').slice(0,300);if(d.interests!==undefined)u.interests=cleanInterests(d.interests);const _avOk=v=>/^avatars\/(n[bg]\d{3}\.(webp|jpg)|[bg]\d\d\.jpg)$/.test(String(v||''));
     if(d.photos!==undefined){if(!Array.isArray(d.photos)||d.photos.length>1)return send(res,400,{error:'Maximum 1 profile photo only'});
      const _ph=cleanProfilePhotos(d.photos);if(_ph.length!==d.photos.length)return send(res,400,{error:'Photo is too large. Please choose a smaller photo.'});
      const _oldPh=cleanProfilePhotos(u.profile_photos);
@@ -1274,6 +1274,33 @@ const server=http.createServer((req,res)=>{
     if(pg){await q('INSERT INTO soul_blocks VALUES($1,$2) ON CONFLICT DO NOTHING',[me,d.to]);await q('DELETE FROM soul_friends WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)',[me,d.to])}
     else{if(!db.blocks.some(b=>b.a===me&&b.b===d.to))db.blocks.push({a:me,b:d.to});db.friends=db.friends.filter(f=>!((f.a===me&&f.b===d.to)||(f.a===d.to&&f.b===me)))}
     return send(res,200,{ok:true})}
+  /* v12.98 Hari video safety: 3 warning apram offender account
+     SUSPEND, popup, app open aaga koodadhu. Abuse guard: indha
+     endpoint LOGIN panna user-a (me) MATTUM dhaan suspend pannum,
+     body-la vera id kuduthaalum ignore. Offender-oda sondha phone
+     sondha camera violation detect panni self-suspend pannum.
+     Receiver detection peer-a suspend pannaadhu — /report Admin
+     review-ku mattum pogum. Unsuspend Admin restore mattum dhaan. */
+  if(url==='/call/safety-suspend'&&me){
+    if(req.method!=='POST')return send(res,405,{error:'POST only'});
+    if(!rateLimit('safetysuspend:'+me,5,60000))return send(res,429,{error:'Too many requests. Please wait a minute.'});
+    const warnings=parseInt(d.warnings,10)||0;
+    if(warnings<3)return send(res,400,{error:'Invalid safety report'});
+    const u=await getUser(me);if(!u)return send(res,404,{error:'User not found'});
+    u.account_status='suspended';u.avail='off';u.presence_state='offline';
+    presenceMem[me]={state:'offline',at:Date.now()};
+    waiting.audio=waiting.audio.filter(id=>id!==me);waiting.video=waiting.video.filter(id=>id!==me);
+    delete waitingAt[me];
+    for(const id in calls){const c=calls[id];if(c.a===me||c.b===me){const other=c.a===me?c.b:c.a;delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(other,{type:'call_ended',callId:id})}}
+    delete pendingCalls[me];
+    await saveUser(u);
+    const reason='AUTO VIDEO SAFETY SUSPEND: suspected private parts shown after 3 warnings in video call (own camera detection) - Admin review, restore only by Admin';
+    if(pg)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'-'+me,me,me,reason,Date.now()]);
+    else db.reports.push({id:Date.now()+'',from_id:me,about:me,reason,at:Date.now()});
+    await notify(me,'Your account is suspended. Please contact Help & Support.',{kind:'account_suspended'});
+    await logActivity(me,'suspend','Auto video safety suspend after 3 warnings — Admin review pending');
+    broadcastPresence(me);
+    return send(res,200,{ok:true,suspended:true,account_status:'suspended',error:'Your account is suspended. Please contact Help & Support.'})}
   if(url==='/report'&&me){
     const about=String(d.about||'');if(!about||about===me)return send(res,400,{error:'Invalid report'});
     const target=await getUser(about);if(!target)return send(res,404,{error:'User not found'});

@@ -1001,7 +1001,12 @@ const server=http.createServer((req,res)=>{
     if(plain.startsWith('__IMG__')||/data:image\//i.test(plain))return send(res,403,{error:'Photo sharing is not allowed in Souls chat.'});
     const isVoice=plain.startsWith('__VOICE__');
     if(isVoice&&!/^__VOICE__\d{1,3}\|data:audio\/(webm|mp4|ogg|mpeg|aac)(;codecs=[a-z0-9,.\-]+)?;base64,[A-Za-z0-9+/=]+$/.test(plain))return send(res,400,{error:'Voice message format is not supported'});
-    if(!plain.trim()||plain.length>(isVoice?800000:2000))return send(res,400,{error:'Message is empty or too long'});if(!/^__(TYPING|REACT|GIFT|STICKER)__/.test(plain)&&(/[^@\s]+@[^@\s]+\.[^@\s]+/.test(plain)||/(instagram\.com|facebook\.com|wa\.me|t\.me|telegram\.me|snapchat\.com|twitter\.com|x\.com|youtube\.com|youtu\.be|threads\.net|linkedin\.com)/i.test(plain)||/(^|\s)@[A-Za-z0-9._]{3,30}\b/.test(plain)))return send(res,403,{error:'Contact details share panna mudiyaadhu. Safety-kaaga Souls chat-laye pesunga.'});
+    if(!plain.trim()||plain.length>(isVoice?800000:2000))return send(res,400,{error:'Message is empty or too long'});
+    /* v12.90 Hari: chat-la oru number kooda pogakoodadhu. User text-la
+       ella Unicode decimal digits-um reject (old app/bypass-um).
+       Gift/sticker/reaction/typing/voice system messages exempt. */
+    if(!/^__(TYPING|REACT|GIFT|STICKER|VOICE)__/.test(plain)&&/\p{Nd}/u.test(plain))
+      return send(res,403,{error:'Numbers are not allowed in chat'});if(!/^__(TYPING|REACT|GIFT|STICKER)__/.test(plain)&&(/[^@\s]+@[^@\s]+\.[^@\s]+/.test(plain)||/(instagram\.com|facebook\.com|wa\.me|t\.me|telegram\.me|snapchat\.com|twitter\.com|x\.com|youtube\.com|youtu\.be|threads\.net|linkedin\.com)/i.test(plain)||/(^|\s)@[A-Za-z0-9._]{3,30}\b/.test(plain)))return send(res,403,{error:'Contact details share panna mudiyaadhu. Safety-kaaga Souls chat-laye pesunga.'});
     if(!/^__(VOICE|REACT|TYPING)__/.test(plain)){
       const seq=plain.match(/(?:\+?\d[\s().-]?){10,15}/g)||[];
       const words=plain.toLowerCase().replace(/[^a-z\s]/g,' ').split(/\s+/);

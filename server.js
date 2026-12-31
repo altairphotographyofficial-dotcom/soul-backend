@@ -1298,7 +1298,7 @@ const server=http.createServer((req,res)=>{
     if(req.method!=='POST')return send(res,405,{error:'POST only'});
     if(!rateLimit('safetysuspend:'+me,5,60000))return send(res,429,{error:'Too many requests. Please wait a minute.'});
     const warnings=parseInt(d.warnings,10)||0;
-    if(warnings<4)return send(res,400,{error:'Invalid safety report'});
+    if(warnings<3)return send(res,400,{error:'Invalid safety report'});
     const u=await getUser(me);if(!u)return send(res,404,{error:'User not found'});
     u.account_status='suspended';u.suspended_until=Date.now()+7*24*60*60*1000;u.avail='off';u.presence_state='offline';
     presenceMem[me]={state:'offline',at:Date.now()};
@@ -1307,8 +1307,13 @@ const server=http.createServer((req,res)=>{
     for(const id in calls){const c=calls[id];if(c.a===me||c.b===me){const other=c.a===me?c.b:c.a;delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(other,{type:'call_ended',callId:id})}}
     delete pendingCalls[me];
     await saveUser(u);
-    /* v13.04 Hari: Admin-ku report/notification/activity anupakoodadhu.
-       Account block mattum; Admin dashboard restore capability apdiye. */
+    /* v13.05 Hari: 3rd warning block Admin-ku show aaganum — report
+       + activity log. User-ku "sent to admin" wording kaattaadhu.
+       Report fail aanalum block nirkaadhu. */
+    try{const _reason='Video safety: 3 warnings, blocked 7 days (warnings='+warnings+') user '+(u.name||'')+' ('+me+')';
+     if(pg)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'-safety-'+me,'system-video-safety',me,_reason,Date.now()]);
+     else db.reports.push({id:Date.now()+'-safety',from_id:'system-video-safety',about:me,reason:_reason,at:Date.now()});
+     await logActivity(me,'video_safety_block',_reason)}catch(e){}
     broadcastPresence(me);
     return send(res,200,{ok:true,suspended:true,blocked:true,blocked_until:Number(u.suspended_until),account_status:'suspended',error:'You are blocked by Team Souls for 7 days.'})}
   if(url==='/report'&&me){

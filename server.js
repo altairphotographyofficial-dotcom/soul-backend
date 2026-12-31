@@ -498,68 +498,156 @@ const HOME_PAGE=`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Souls — Talk · Connect · Belong</title>
-<meta name="description" content="Souls is an 18+ audio and video friends app. Talk, connect and belong through audio calls, video calls, chat, friend requests, Discover and Cravings gifts.">
+<meta name="description" content="Souls is an 18+ audio and video friends app. Talk, connect and belong through audio calls, video calls, chat, Discover and Cravings gifts.">
+<meta name="theme-color" content="#571C33">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
 <style>
-*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:#FFF6EE;color:#33202A;margin:0;line-height:1.7}
-.hero{background:linear-gradient(160deg,#571C33,#7A2A47);color:#FFF6EE;text-align:center;padding:54px 20px 46px}
-.logo{width:110px;height:110px;object-fit:contain;background:#FBF6EE;border-radius:50%;padding:14px}
-.hero h1{font-family:Georgia,'Times New Roman',serif;font-size:52px;margin:14px 0 2px;letter-spacing:1px}
-.tag{color:#E9C48A;letter-spacing:4px;font-size:13px;font-weight:700;margin:0 0 16px}
-.hero p.lead{max-width:640px;margin:0 auto;font-size:18px}
-.badge18{display:inline-block;margin-top:18px;border:1.5px solid #E9C48A;color:#E9C48A;border-radius:999px;padding:4px 16px;font-weight:800;letter-spacing:1px}
-.wrap{max-width:860px;margin:0 auto;padding:36px 20px 10px}
-h2{font-family:Georgia,'Times New Roman',serif;color:#571C33;font-size:30px;margin:34px 0 12px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
-.card{background:#fff;border:1px solid #F0DCD2;border-radius:18px;padding:20px;box-shadow:0 4px 18px rgba(87,28,51,.06)}
-.card h3{margin:0 0 6px;color:#571C33;font-size:19px}
-.card p{margin:0;color:#5b4350}
-table{width:100%;border-collapse:collapse;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 4px 18px rgba(87,28,51,.06)}
-th{background:#571C33;color:#FFF6EE;text-align:left;padding:12px 16px}
-td{padding:12px 16px;border-top:1px solid #F0DCD2}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{font-family:'Jost',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;letter-spacing:.2px;background:#FBF6EE;color:#33202A;margin:0;line-height:1.7;overflow-x:hidden;-webkit-font-smoothing:antialiased}
 a{color:#571C33;font-weight:700}
-.contact{background:#fff;border:1px solid #F0DCD2;border-radius:18px;padding:22px}
-footer{background:#571C33;color:#F3DCC8;text-align:center;padding:34px 20px;margin-top:44px}
-footer a{color:#FFF6EE;margin:0 12px;text-decoration:none}
-footer .links{margin-bottom:12px;line-height:2.2}
+.topbar{position:absolute;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:14px;max-width:1180px;margin:0 auto;padding:22px 24px}
+.brand{display:flex;align-items:center;gap:12px;color:#FBF6EE;text-decoration:none;font-weight:600;font-family:'Playfair Display',Georgia,'Times New Roman',serif;font-size:28px;letter-spacing:.5px}
+.brand img{width:46px;height:46px;object-fit:contain;background:#FBF6EE;border:2px solid #C99A68;border-radius:50%;padding:6px}
+.nav{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.nav a{color:#F6E7D8;text-decoration:none;font-size:13px;font-weight:600;letter-spacing:2px;text-transform:uppercase;padding:8px 14px;border:1px solid rgba(201,154,104,.45);border-radius:999px;background:rgba(255,249,242,.07)}
+.nav a:hover{background:rgba(201,154,104,.22);color:#fff}
+.hero{position:relative;text-align:center;color:#FBF6EE;padding:132px 22px 92px;background:radial-gradient(900px 480px at 50% -80px,rgba(201,154,104,.42),transparent 62%),radial-gradient(700px 420px at 88% 18%,rgba(176,92,120,.38),transparent 60%),radial-gradient(640px 420px at 8% 30%,rgba(122,42,71,.65),transparent 62%),linear-gradient(165deg,#3E1224 0%,#571C33 48%,#7A2A47 100%);overflow:hidden}
+.hero:before{content:"";position:absolute;inset:18px;border:1px solid rgba(201,154,104,.34);border-radius:34px;pointer-events:none}
+.hero:after{content:"♥";position:absolute;right:6%;top:110px;font-size:190px;line-height:1;color:rgba(201,154,104,.10);pointer-events:none}
+.logoWrap{position:relative;width:148px;height:148px;margin:0 auto 22px;border-radius:50%;padding:5px;background:conic-gradient(from 210deg,#8A6438,#E9C48A,#FFF3D6,#C99A68,#8A6438);box-shadow:0 24px 60px rgba(0,0,0,.34),0 0 0 10px rgba(251,246,238,.06)}
+.logo{width:100%;height:100%;object-fit:contain;background:#FBF6EE;border-radius:50%;padding:20px;display:block}
+.eyebrow{color:#E9C48A;letter-spacing:6px;font-size:12px;font-weight:600;text-transform:uppercase;margin:0 0 10px}
+.hero h1{font-family:'Playfair Display',Georgia,'Times New Roman',serif;font-style:italic;font-size:clamp(58px,10vw,96px);line-height:.95;margin:0;font-weight:700;letter-spacing:1px;text-shadow:0 8px 34px rgba(0,0,0,.28)}
+.tag{color:#E9C48A;letter-spacing:7px;font-size:clamp(12px,2.6vw,16px);font-weight:600;text-transform:uppercase;margin:18px 0 22px}
+.goldline{width:92px;height:2px;margin:0 auto 24px;background:linear-gradient(90deg,transparent,#C99A68,#FFF3D6,#C99A68,transparent)}
+.lead{position:relative;z-index:1;max-width:720px;margin:0 auto;font-size:clamp(17px,2.6vw,21px);color:#FFF6EE}
+.lead b{color:#FFE9BC}
+.operator{margin:18px auto 0;color:#EBCBD4;font-size:15px}
+.operator b{color:#FBF6EE}
+.pills{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:28px;position:relative;z-index:1}
+.pill{border:1px solid rgba(233,196,138,.72);color:#FFE9BC;border-radius:999px;padding:7px 17px;font-weight:600;letter-spacing:2px;text-transform:uppercase;font-size:13px;background:rgba(62,18,36,.34)}
+.pill.solid{background:linear-gradient(135deg,#C99A68,#E9C48A);color:#571C33;border-color:#E9C48A}
+.wrap{max-width:1120px;margin:0 auto;padding:58px 22px 18px}
+.kicker{color:#B05C78;letter-spacing:5px;font-size:12px;font-weight:600;text-transform:uppercase;text-align:center;margin:0 0 8px}
+h2{font-family:'Playfair Display',Georgia,'Times New Roman',serif;font-weight:600;letter-spacing:.3px;color:#571C33;font-size:clamp(32px,5vw,46px);line-height:1.12;text-align:center;margin:0 0 14px}
+.sub{max-width:720px;margin:0 auto 34px;text-align:center;color:#6B4A57;font-size:17px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{position:relative;background:linear-gradient(180deg,#fff,#FFF9F2);border:1px solid #EFD8C8;border-radius:26px;padding:28px 24px;box-shadow:0 16px 38px rgba(87,28,51,.09);overflow:hidden}
+.card:before{content:"";position:absolute;top:0;left:24px;right:24px;height:3px;border-radius:0 0 99px 99px;background:linear-gradient(90deg,transparent,#C99A68,transparent)}
+.icon{width:54px;height:54px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 32% 28%,#8A3A57,#571C33 68%);color:#E9C48A;font-family:'Playfair Display',Georgia,serif;font-size:24px;border:2px solid #E4C28F;box-shadow:0 10px 24px rgba(87,28,51,.22);margin-bottom:16px}
+.card h3{font-family:'Playfair Display',Georgia,serif;font-weight:600;letter-spacing:.3px;margin:0 0 8px;color:#571C33;font-size:22px;line-height:1.25}
+.card p{margin:0;color:#5B4350}
+.section{margin-top:72px}
+.pricing{background:linear-gradient(165deg,#571C33,#7A2A47);border-radius:34px;padding:44px 34px;color:#FBF6EE;box-shadow:0 28px 70px rgba(87,28,51,.24);position:relative;overflow:hidden}
+.pricing:before{content:"";position:absolute;inset:14px;border:1px solid rgba(201,154,104,.32);border-radius:26px;pointer-events:none}
+.pricing h2{color:#FBF6EE}
+.pricing .kicker{color:#E9C48A}
+.pricing .sub{color:#F3DCC8}
+.rate{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin:0 auto 30px;position:relative;z-index:1}
+.rate div{border:1px solid rgba(233,196,138,.55);background:rgba(251,246,238,.08);border-radius:20px;padding:16px 22px;text-align:center;min-width:190px}
+.rate b{display:block;font-family:'Playfair Display',Georgia,serif;font-size:30px;color:#FFE9BC;line-height:1.15}
+.rate span{color:#F3DCC8;font-size:14px}
+.packs{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;position:relative;z-index:1}
+.pack{background:rgba(251,246,238,.96);color:#571C33;border-radius:22px;padding:22px 18px;text-align:center;border:1px solid #E4C28F}
+.pack .hearts{font-family:'Playfair Display',Georgia,serif;font-size:30px;line-height:1.1}
+.pack .price{color:#8A6438;font-weight:800;font-size:20px;margin-top:5px}
+.pack small{display:block;color:#7A5A64;margin-top:4px}
+.note{position:relative;z-index:1;text-align:center;color:#EBCBD4;margin:24px auto 0;max-width:760px}
+.safety{display:grid;grid-template-columns:1.15fr .85fr;gap:22px;align-items:stretch}
+.safetyMain{background:#fff;border:1px solid #EFD8C8;border-radius:30px;padding:34px;box-shadow:0 16px 38px rgba(87,28,51,.09)}
+.safetyMain h2{text-align:left}
+.safetyMain .kicker{text-align:left}
+.safetyMain p{color:#5B4350;margin:0 0 14px}
+.checks{list-style:none;padding:0;margin:18px 0 0}
+.checks li{padding:10px 0 10px 36px;position:relative;border-top:1px solid #F3E2D6;color:#4A2E3A}
+.checks li:before{content:"✓";position:absolute;left:0;top:9px;width:24px;height:24px;border-radius:50%;background:#571C33;color:#E9C48A;text-align:center;line-height:24px;font-weight:800;font-size:14px}
+.contact{background:radial-gradient(500px 300px at 80% 0,rgba(201,154,104,.36),transparent 60%),linear-gradient(160deg,#571C33,#7A2A47);color:#FBF6EE;border-radius:30px;padding:34px;box-shadow:0 22px 54px rgba(87,28,51,.22)}
+.contact h2{color:#FBF6EE;text-align:left;font-size:36px}
+.contact p{color:#F3DCC8}
+.contact a{color:#FFE9BC;word-break:break-word}
+.mailBtn{letter-spacing:1.5px;text-transform:uppercase;font-size:14px;font-weight:600;display:inline-block;margin-top:10px;background:linear-gradient(135deg,#C99A68,#E9C48A);color:#571C33!important;text-decoration:none;border-radius:999px;padding:12px 22px;box-shadow:0 12px 28px rgba(0,0,0,.20)}
+footer{background:#3E1224;color:#EBCBD4;text-align:center;padding:46px 22px 40px;margin-top:72px;border-top:3px solid #C99A68}
+footer .flogo{font-family:'Playfair Display',Georgia,serif;color:#FBF6EE;font-size:38px;line-height:1}
+footer .ftag{color:#E9C48A;letter-spacing:5px;font-size:12px;font-weight:600;text-transform:uppercase;margin:10px 0 22px}
+footer a{color:#FFF6EE;margin:0 12px;text-decoration:none;white-space:nowrap}
+footer a:hover{color:#E9C48A}
+footer .links{line-height:2.4;margin-bottom:16px}
+footer div{margin:5px 0}
+@media(max-width:860px){.grid{grid-template-columns:repeat(2,1fr)}.packs{grid-template-columns:repeat(2,1fr)}.safety{grid-template-columns:1fr}}
+@media(max-width:620px){.topbar{padding:16px}.brand{font-size:24px}.brand img{width:40px;height:40px}.nav{display:none}.hero{padding:112px 18px 72px}.hero:before{inset:10px;border-radius:26px}.logoWrap{width:126px;height:126px}.tag{letter-spacing:4px}.wrap{padding:44px 16px 8px}.grid{grid-template-columns:1fr}.pricing{padding:36px 20px;border-radius:28px}.packs{grid-template-columns:1fr 1fr;gap:10px}.pack{padding:18px 10px}.pack .hearts{font-size:25px}.rate div{min-width:150px;flex:1}.safetyMain,.contact{padding:28px 22px}footer a{margin:0 8px}}
+@media(max-width:390px){.packs{grid-template-columns:1fr}.pill{font-size:12px;padding:7px 13px}}
 </style></head><body>
 <header class="hero">
-<img class="logo" src="/souls-logo.png" alt="Souls logo">
+<nav class="topbar"><a class="brand" href="/"><img src="/souls-logo.png" alt="Souls logo">Souls</a>
+<div class="nav"><a href="#features">Features</a><a href="#pricing">Hearts</a><a href="#safety">Safety</a><a href="/contact">Contact</a></div></nav>
+<div class="logoWrap"><img class="logo" src="/souls-logo.png" alt="Souls logo"></div>
+<p class="eyebrow">Welcome to</p>
 <h1>Souls</h1>
 <p class="tag">TALK · CONNECT · BELONG</p>
-<p class="lead">Souls is an <b>18+ audio and video friends app</b> where adults can meet new people, make friends and enjoy friendly conversations through audio calls, video calls and chat.</p>
-<p class="lead" style="margin-top:14px">Souls is operated by <b>HARIHARAN RB</b>.</p>
-<span class="badge18">18+ ONLY</span>
+<div class="goldline"></div>
+<p class="lead">A premium <b>18+ audio and video friends app</b> where adults meet new people, make friends, and enjoy warm, friendly conversations.</p>
+<p class="operator">Souls is operated by <b>HARIHARAN RB</b></p>
+<div class="pills"><span class="pill solid">18+ ONLY</span><span class="pill">AUDIO CALLS</span><span class="pill">VIDEO CALLS</span><span class="pill">VERIFIED BADGE</span></div>
 </header>
 <main class="wrap">
-<h2>What you can do on Souls</h2>
+<section id="features">
+<p class="kicker">The Souls Experience</p>
+<h2>Beautiful connections,<br>made simple</h2>
+<p class="sub">Discover people, become friends, and talk with comfort and confidence — all inside one elegant app.</p>
 <div class="grid">
-<div class="card"><h3>Audio &amp; Video Calls</h3><p>Talk face to face or by voice with available Souls, including random audio and random video matching.</p></div>
-<div class="card"><h3>Chat with Friends</h3><p>Send a friend request first. Once your request is accepted, you can chat with your friend inside the app.</p></div>
-<div class="card"><h3>Friend Requests</h3><p>Connect with people you like through friend requests. Chat opens only after both sides become friends.</p></div>
-<div class="card"><h3>Discover</h3><p>Find recommended, new, nearby and popular Souls, and see who is online now.</p></div>
-<div class="card"><h3>Cravings Gifts</h3><p>Send fun food gifts and premium heart gifts to show appreciation during chat and calls.</p></div>
-<div class="card"><h3>Verified &amp; Safe</h3><p>Live video and selfie verification is reviewed by our Admin team before a Verified badge is given. Block and report tools keep the community safe.</p></div>
+<div class="card"><div class="icon">◉</div><h3>Audio &amp; Video Calls</h3><p>Talk face to face or by voice with available Souls, including random audio and random video matching.</p></div>
+<div class="card"><div class="icon">✦</div><h3>Chat with Friends</h3><p>Send a friend request first. Once it is accepted, chat opens privately between friends.</p></div>
+<div class="card"><div class="icon">♥</div><h3>Discover Souls</h3><p>Find recommended, new, nearby, and popular Souls, and see who is online now.</p></div>
+<div class="card"><div class="icon">♡</div><h3>Cravings Gifts</h3><p>Send delightful food gifts and premium heart gifts to show appreciation in chat and calls.</p></div>
+<div class="card"><div class="icon">✓</div><h3>Verified &amp; Safe</h3><p>Live video and selfie verification are reviewed by our admin team before a Verified badge is given.</p></div>
+<div class="card"><div class="icon">✿</div><h3>Friend Requests</h3><p>Connect with people you like. Chat opens only after both sides become friends.</p></div>
 </div>
-<h2>Hearts pricing</h2>
-<p>Hearts are the in-app currency of Souls. <b>₹50 = 100 Hearts</b> (2 Hearts = ₹1). Audio calls cost 10 Hearts per minute and video calls cost 50 Hearts per minute, charged only after each full minute of a connected call is completed.</p>
-<table>
-<tr><th>Hearts pack</th><th>Price</th></tr>
-<tr><td>50 Hearts</td><td>₹25</td></tr>
-<tr><td>100 Hearts</td><td>₹50</td></tr>
-<tr><td>200 Hearts</td><td>₹100</td></tr>
-<tr><td>410 Hearts</td><td>₹200</td></tr>
-<tr><td>1,050 Hearts</td><td>₹500</td></tr>
-<tr><td>2,200 Hearts</td><td>₹1,000</td></tr>
-</table>
-<h2>Contact us</h2>
+</section>
+<section class="section pricing" id="pricing">
+<p class="kicker">Hearts</p>
+<h2>Simple, transparent pricing</h2>
+<p class="sub">Hearts are the in-app currency of Souls. <b>₹50 = 100 Hearts</b> (2 Hearts = ₹1). Charges apply only after each full minute of a connected call is completed.</p>
+<div class="rate"><div><b>10 Hearts</b><span>Audio Call · Per Minute</span></div><div><b>50 Hearts</b><span>Video Call · Per Minute</span></div></div>
+<div class="packs">
+<div class="pack"><div class="hearts">50 Hearts</div><div class="price">₹25</div><small>Starter Pack</small></div>
+<div class="pack"><div class="hearts">100 Hearts</div><div class="price">₹50</div><small>Popular Pack</small></div>
+<div class="pack"><div class="hearts">200 Hearts</div><div class="price">₹100</div><small>Value Pack</small></div>
+<div class="pack"><div class="hearts">410 Hearts</div><div class="price">₹200</div><small>Bonus Hearts Included</small></div>
+<div class="pack"><div class="hearts">1,050 Hearts</div><div class="price">₹500</div><small>Bonus Hearts Included</small></div>
+<div class="pack"><div class="hearts">2,200 Hearts</div><div class="price">₹1,000</div><small>Best Value Pack</small></div>
+</div>
+<p class="note">Missed, rejected, or unanswered calls are not charged. A partial minute is not charged.</p>
+</section>
+<section class="section safety" id="safety">
+<div class="safetyMain">
+<p class="kicker">Safety First</p>
+<h2>Private calls.<br>Respectful community.</h2>
+<p>Video calls are peer-to-peer where possible. Our servers do not receive, record, store, or view video call content.</p>
+<ul class="checks">
+<li>18+ only, with a date-of-birth age check at sign-up</li>
+<li>Verified badge only after manual admin approval</li>
+<li>On-device safety check with blur, warning, and block protection</li>
+<li>Report and block tools available at any time</li>
+</ul>
+</div>
 <div class="contact">
-<p>For support, refund requests, grievances or any question about Souls, email us at <a href="mailto:soulsappofficial@gmail.com">soulsappofficial@gmail.com</a> or visit our <a href="/contact">Contact page</a>.</p>
+<p class="kicker" style="text-align:left;color:#E9C48A">Contact Us</p>
+<h2>We are here<br>to help</h2>
+<p>For support, refund requests, grievances, or any question about Souls, email us or visit our Contact page.</p>
+<p><a href="mailto:soulsappofficial@gmail.com">soulsappofficial@gmail.com</a></p>
+<a class="mailBtn" href="/contact">Contact Souls</a>
 </div>
+</section>
 </main>
 <footer>
+<div class="flogo">Souls</div>
+<div class="ftag">TALK · CONNECT · BELONG</div>
 <div class="links"><a href="/terms">Terms &amp; Conditions</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact Us</a></div>
 <div>Souls is operated by HARIHARAN RB</div>
-<div>Souls · Talk · Connect · Belong · 18+ only</div>
+<div>18+ Only</div>
 <div><a href="mailto:soulsappofficial@gmail.com">soulsappofficial@gmail.com</a></div>
 </footer>
 </body></html>`;

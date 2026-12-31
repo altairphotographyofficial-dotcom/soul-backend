@@ -124,6 +124,7 @@ async function init(){if(!pg)return;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS free_video_mins INT DEFAULT 0;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS age INT;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS account_status TEXT DEFAULT 'active';
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS suspended_until BIGINT DEFAULT 0;
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS manual_status TEXT DEFAULT 'auto';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS presence_privacy TEXT DEFAULT 'everyone';
  ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS away_after_min INT DEFAULT 1;
@@ -152,8 +153,16 @@ async function hardDeleteUser(id){if(pg){await q('DELETE FROM soul_reports WHERE
 async function getUser(id){if(pg)return (await q('SELECT * FROM soul_users WHERE id=$1',[id]))[0];
  return db.users.find(u=>u.id===id)}
 async function saveUser(u){if(pg)await q(
- 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32,city=$33,profile_photos=$34,profile_photo_status=$35,profile_photo_checks=$36,earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),$37),state=$38 WHERE id=$31',
- [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'pending',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||'',cleanCity(u.city),typeof u.profile_photos==='string'?u.profile_photos:JSON.stringify(cleanProfilePhotos(u.profile_photos)),u.profile_photo_status||'',typeof u.profile_photo_checks==='string'?u.profile_photo_checks:JSON.stringify(u.profile_photo_checks||[]),Math.max(Number(u.earn_lifetime||0),Number(u.earn||0)),cleanCity(u.state)] )}
+ 'UPDATE soul_users SET name=$1,lang=$2,bio=$3,email=$4,photo=$5,interests=$6,coins=$7,earn=$8,pass=$9,reset_code=$10,reset_at=$11,avail=$12,dob=$13,avatar=$14,verify_status=$15,voice_score=$16,voice_pitch=$17,cravings=$18,fcm_token=COALESCE(NULLIF($19,\'\'),fcm_token),dnd_until=$20,presence_state=CASE WHEN $22>=COALESCE(last_seen,0) THEN $21 ELSE presence_state END,last_seen=GREATEST(COALESCE(last_seen,0),$22),invite_code=$23,invited_by=$24,free_video_mins=$25,age=$26,account_status=$27,manual_status=$28,presence_privacy=$29,away_after_min=$30,google_sub=$32,city=$33,profile_photos=$34,profile_photo_status=$35,profile_photo_checks=$36,earn_lifetime=GREATEST(COALESCE(earn_lifetime,0),$37),state=$38,suspended_until=$39 WHERE id=$31',
+ [u.name,u.lang,u.bio||'',u.email||'',u.photo||'',u.interests||'',u.coins,u.earn,u.pass,u.reset_code||'',u.reset_at||0,u.avail||'',u.dob||'',u.avatar||'',u.verify_status||'pending',u.voice_score||null,u.voice_pitch||null,u.cravings||'',u.fcm_token||'',Number(u.dnd_until||0),u.presence_state||'',Number(u.last_seen||0),u.invite_code||makeInviteCode(u),u.invited_by||'',Number(u.free_video_mins||0),u.age==null?null:Number(u.age),u.account_status||'active',u.manual_status||'auto',u.presence_privacy||'everyone',Number(u.away_after_min||1),u.id,u.google_sub||'',cleanCity(u.city),typeof u.profile_photos==='string'?u.profile_photos:JSON.stringify(cleanProfilePhotos(u.profile_photos)),u.profile_photo_status||'',typeof u.profile_photo_checks==='string'?u.profile_photo_checks:JSON.stringify(u.profile_photo_checks||[]),Math.max(Number(u.earn_lifetime||0),Number(u.earn||0)),cleanCity(u.state),Number(u.suspended_until||0)] )}
+/* v13.04 Hari: safety block 7 days mattum. suspended_until mudinja
+   auto-unblock. Pazhaya Admin suspend (suspended_until=0) apdiye
+   irukkum — Admin restore panna dhaan open aagum. */
+async function maybeAutoUnblock(u){if(u&&u.account_status==='suspended'&&Number(u.suspended_until||0)>0&&Date.now()>=Number(u.suspended_until)){u.account_status='active';u.suspended_until=0;await saveUser(u);return true}return false}
+function suspendedError(u){const until=Number((u&&u.suspended_until)||0);
+ if(until>Date.now()){const days=Math.max(1,Math.ceil((until-Date.now())/86400000));
+  return{error:'You are blocked by Team Souls for 7 days. You can log in after '+days+(days===1?' day.':' days.'),suspended:true,blocked:true,blocked_until:until}}
+ return{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true}}
 function normPhone(v){let d=String(v||'').replace(/\D/g,'');if(d.length===14&&d.startsWith('0091'))d=d.slice(4);else if(d.length===13&&d.startsWith('091'))d=d.slice(3);else if(d.length===12&&d.startsWith('91'))d=d.slice(2);else if(d.length===11&&d[0]==='0')d=d.slice(1);return d.length===10?d:''}
 function makeInviteCode(u){return 'SOUL'+String(u.id).slice(-6).toUpperCase()}
 /* Verification: ella submission-um pending -> Admin dashboard review.
@@ -621,7 +630,8 @@ const server=http.createServer((req,res)=>{
   if(!me&&_authRoutes.includes(url))return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
   if(me&&_authRoutes.includes(url)&&url!=='/logout'){const _meU=await getUser(me);
     if(!_meU)return send(res,401,{error:'Session expired. Please log in again.',session_expired:true});
-    if(_meU.account_status==='suspended')return send(res,403,{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true,session_expired:true});
+    await maybeAutoUnblock(_meU);
+    if(_meU.account_status==='suspended')return send(res,403,Object.assign(suspendedError(_meU),{session_expired:true}));
     if(_meU.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true,session_expired:true});
     if(_meU.account_status==='delete_requested')return send(res,403,{error:'Delete request pending Admin approval.',delete_requested:true,session_expired:true});}
   if(url.startsWith('/admin/')&&url!=='/admin'&&!rateLimit('admin:'+clientIp(req),120,60000))return send(res,429,{error:'Too many requests. Please wait a minute.'});
@@ -642,7 +652,8 @@ const server=http.createServer((req,res)=>{
     let u=users.find(x=>x.google_sub&&String(x.google_sub)===g.sub)
       ||users.find(x=>String(x.email||'').trim().toLowerCase()===g.email);
     if(u){
-      if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true});
+      await maybeAutoUnblock(u);
+      if(u.account_status==='suspended')return send(res,403,suspendedError(u));
       if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
     if(u.account_status==='delete_requested')return send(res,403,{error:'Delete request pending Admin approval.',delete_requested:true});
       if(!u.google_sub){u.google_sub=g.sub;await saveUser(u)}
@@ -719,7 +730,8 @@ const server=http.createServer((req,res)=>{
     const u=_matches.find(x=>verifyPass(d.password||'',x.pass));
     if(!u)return send(res,401,{error:'Wrong password. This account already exists — enter your old password, or use Forgot Password'+(_matches.some(x=>x.google_sub)?' / Continue with Google':'')+'.',existing:true,has_google:_matches.some(x=>x.google_sub),email_masked:maskEmail((_matches.find(x=>x.email)||{}).email)});
     if(!String(u.pass).startsWith('s2$')){u.pass=hashNew(d.password||'');await saveUser(u)}
-    if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true});
+    await maybeAutoUnblock(u);
+    if(u.account_status==='suspended')return send(res,403,suspendedError(u));
     if(u.account_status==='deleted')return send(res,403,{error:'This account has been deleted.',deleted:true});
     if(u.account_status==='delete_requested')return send(res,403,{error:'Delete request pending Admin approval.',delete_requested:true});
     await logActivity(u.id,'login','Password login');
@@ -729,7 +741,8 @@ const server=http.createServer((req,res)=>{
     const _matches=await authLookup(d.email||d.phone||d.id||'');
     const u=_matches.find(x=>x.email&&x.account_status!=='deleted'&&x.account_status!=='delete_requested');
     if(!u||!u.email)return send(res,404,{error:'No account found for this email address.'});
-    if(u.account_status==='suspended')return send(res,403,{error:'Your account is suspended by Admin. Please contact Help & Support.',suspended:true});
+    await maybeAutoUnblock(u);
+    if(u.account_status==='suspended')return send(res,403,suspendedError(u));
     const _block=await emailBlockReason(u.email);
     if(_block)return send(res,503,{ok:false,emailed:false,email_masked:maskEmail(u.email),expires_minutes:30,
       error:'Code email setup is pending, so the code cannot reach your email yet. Use Continue with Google to log in.',
@@ -1285,22 +1298,19 @@ const server=http.createServer((req,res)=>{
     if(req.method!=='POST')return send(res,405,{error:'POST only'});
     if(!rateLimit('safetysuspend:'+me,5,60000))return send(res,429,{error:'Too many requests. Please wait a minute.'});
     const warnings=parseInt(d.warnings,10)||0;
-    if(warnings<3)return send(res,400,{error:'Invalid safety report'});
+    if(warnings<4)return send(res,400,{error:'Invalid safety report'});
     const u=await getUser(me);if(!u)return send(res,404,{error:'User not found'});
-    u.account_status='suspended';u.avail='off';u.presence_state='offline';
+    u.account_status='suspended';u.suspended_until=Date.now()+7*24*60*60*1000;u.avail='off';u.presence_state='offline';
     presenceMem[me]={state:'offline',at:Date.now()};
     waiting.audio=waiting.audio.filter(id=>id!==me);waiting.video=waiting.video.filter(id=>id!==me);
     delete waitingAt[me];
     for(const id in calls){const c=calls[id];if(c.a===me||c.b===me){const other=c.a===me?c.b:c.a;delete calls[id];delete pendingCalls[c.a];delete pendingCalls[c.b];push(other,{type:'call_ended',callId:id})}}
     delete pendingCalls[me];
     await saveUser(u);
-    const reason='AUTO VIDEO SAFETY SUSPEND: suspected private parts shown after 3 warnings in video call (own camera detection) - Admin review, restore only by Admin';
-    if(pg)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'-'+me,me,me,reason,Date.now()]);
-    else db.reports.push({id:Date.now()+'',from_id:me,about:me,reason,at:Date.now()});
-    await notify(me,'Your account is suspended. Please contact Help & Support.',{kind:'account_suspended'});
-    await logActivity(me,'suspend','Auto video safety suspend after 3 warnings — Admin review pending');
+    /* v13.04 Hari: Admin-ku report/notification/activity anupakoodadhu.
+       Account block mattum; Admin dashboard restore capability apdiye. */
     broadcastPresence(me);
-    return send(res,200,{ok:true,suspended:true,account_status:'suspended',error:'Your account is suspended. Please contact Help & Support.'})}
+    return send(res,200,{ok:true,suspended:true,blocked:true,blocked_until:Number(u.suspended_until),account_status:'suspended',error:'You are blocked by Team Souls for 7 days.'})}
   if(url==='/report'&&me){
     const about=String(d.about||'');if(!about||about===me)return send(res,400,{error:'Invalid report'});
     const target=await getUser(about);if(!target)return send(res,404,{error:'User not found'});
@@ -1410,10 +1420,10 @@ const server=http.createServer((req,res)=>{
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'User not found'});
     if(d.action==='delete'||d.action==='approve-delete'){await hardDeleteUser(u.id);return send(res,200,{ok:true,deleted:true})}
     else if(d.action==='reject-delete'){u.account_status='active';await saveUser(u);await notify(u.id,'Your delete request was rejected by Admin. Your account is active.');return send(res,200,{ok:true,account_status:'active'})}
-    else if(d.action==='restore'){u.account_status='active';
+    else if(d.action==='restore'){u.account_status='active';u.suspended_until=0;
       if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id);
       await notify(u.id,'Your Souls account has been restored. Welcome back!')}
-    else if(d.action==='suspend'){u.account_status='suspended';u.avail='off';await saveUser(u);await notify(u.id,'Your account is suspended by Admin. Please contact Help & Support.',{kind:'account_suspended'});return send(res,200,{ok:true,account_status:u.account_status})} /* v12.88 Hari: suspend udane app-la centre popup + auto logout */
+    else if(d.action==='suspend'){u.account_status='suspended';u.suspended_until=0;u.avail='off';await saveUser(u);await notify(u.id,'Your account is suspended by Admin. Please contact Help & Support.',{kind:'account_suspended'});return send(res,200,{ok:true,account_status:u.account_status})} /* v12.88 Hari: suspend udane app-la centre popup + auto logout */
     else return send(res,400,{error:'invalid action'});
     await saveUser(u);return send(res,200,{ok:true,account_status:u.account_status})}
   if(url==='/admin/accounts'){
@@ -1421,7 +1431,7 @@ const server=http.createServer((req,res)=>{
     const ids=Array.isArray(d.ids)?d.ids.slice(0,500):[];let done=0;
     for(const id of ids){const u=await getUser(id);if(!u)continue;
       if(d.action==='delete'){await hardDeleteUser(u.id);done++;continue}
-      else if(d.action==='restore'){u.account_status='active';if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id)}
+      else if(d.action==='restore'){u.account_status='active';u.suspended_until=0;if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id)}
       else return send(res,400,{error:'invalid action'});
       await saveUser(u);done++}
     return send(res,200,{ok:true,done})}

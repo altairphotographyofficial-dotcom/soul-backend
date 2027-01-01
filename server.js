@@ -615,9 +615,9 @@ footer div{margin:5px 0}
 <div class="pack"><div class="hearts">50 Hearts</div><div class="price">₹25</div><small>Starter Pack</small></div>
 <div class="pack"><div class="hearts">100 Hearts</div><div class="price">₹50</div><small>Popular Pack</small></div>
 <div class="pack"><div class="hearts">200 Hearts</div><div class="price">₹100</div><small>Value Pack</small></div>
-<div class="pack"><div class="hearts">410 Hearts</div><div class="price">₹200</div><small>Bonus Hearts Included</small></div>
-<div class="pack"><div class="hearts">1,050 Hearts</div><div class="price">₹500</div><small>Bonus Hearts Included</small></div>
-<div class="pack"><div class="hearts">2,200 Hearts</div><div class="price">₹1,000</div><small>Best Value Pack</small></div>
+<div class="pack"><div class="hearts">400 Hearts</div><div class="price">₹200</div><small>Value Pack</small></div>
+<div class="pack"><div class="hearts">1,000 Hearts</div><div class="price">₹500</div><small>Value Pack</small></div>
+<div class="pack"><div class="hearts">2,000 Hearts</div><div class="price">₹1,000</div><small>Value Pack</small></div>
 </div>
 <p class="note">Missed, rejected, or unanswered calls are not charged. A partial minute is not charged.</p>
 </section>
@@ -1031,7 +1031,7 @@ const server=http.createServer((req,res)=>{
     return send(res,200,{logs:list.map(c=>({...c,other_id:c.a===me?c.b:c.a,other_name:(byId[c.a===me?c.b:c.a]||{}).name||'Soul',other_photo:(byId[c.a===me?c.b:c.a]||{}).photo||'',
       missed:c.b===me&&c.status==='missed'}))})}
   if(url==='/wallet/recharge'&&me){
-    const packs={25:50,50:100,100:200,200:410,500:1050,1000:2200}; /* Rs.50 = 100 Hearts, bonus packs same % */
+    const packs={25:50,50:100,100:200,200:400,500:1000,1000:2000}; /* Rs.1 = 2 Hearts, no bonus */
     const coins=packs[d.rupees];if(!coins)return send(res,400,{error:'Invalid pack'});
     const u=await getUser(me);u.coins=Number(u.coins)+coins;await saveUser(u);
     const t={id:newId(),user_id:me,kind:'recharge',coins,rupees:d.rupees,note:'demo',at:Date.now()};

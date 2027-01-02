@@ -92,6 +92,11 @@ async function init(){if(!pg)return;
  CREATE TABLE IF NOT EXISTS soul_messages(id TEXT PRIMARY KEY,from_id TEXT,to_id TEXT,text TEXT,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_txns(id TEXT PRIMARY KEY,user_id TEXT,kind TEXT,coins INT,rupees NUMERIC,note TEXT,at BIGINT);
  CREATE TABLE IF NOT EXISTS soul_reports(id TEXT PRIMARY KEY,from_id TEXT,about TEXT,reason TEXT,at BIGINT);
+ ALTER TABLE soul_reports ADD COLUMN IF NOT EXISTS note TEXT;
+ ALTER TABLE soul_reports ADD COLUMN IF NOT EXISTS screen TEXT;
+ ALTER TABLE soul_reports ADD COLUMN IF NOT EXISTS priority TEXT;
+ ALTER TABLE soul_reports ADD COLUMN IF NOT EXISTS context TEXT;
+ ALTER TABLE soul_users ADD COLUMN IF NOT EXISTS report_review INT DEFAULT 0;
  CREATE TABLE IF NOT EXISTS soul_blocks(a TEXT,b TEXT,PRIMARY KEY(a,b));
  CREATE TABLE IF NOT EXISTS soul_friends(a TEXT,b TEXT,status TEXT,at BIGINT,PRIMARY KEY(a,b));
  CREATE TABLE IF NOT EXISTS soul_calllogs(id TEXT PRIMARY KEY,a TEXT,b TEXT,kind TEXT,status TEXT,at BIGINT);
@@ -1399,26 +1404,37 @@ const server=http.createServer((req,res)=>{
        + activity log. User-ku "sent to admin" wording kaattaadhu.
        Report fail aanalum block nirkaadhu. */
     try{const _reason='Video safety: 3 warnings, blocked 7 days (warnings='+warnings+') user '+(u.name||'')+' ('+me+')';
-     if(pg)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'-safety-'+me,'system-video-safety',me,_reason,Date.now()]);
-     else db.reports.push({id:Date.now()+'-safety',from_id:'system-video-safety',about:me,reason:_reason,at:Date.now()});
+     if(pg)await q('INSERT INTO soul_reports(id,from_id,about,reason,at,note,screen,priority,context) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[Date.now()+'-safety-'+me,'system-video-safety',me,_reason,Date.now(),'','video_call','high','']);
+     else db.reports.push({id:Date.now()+'-safety',from_id:'system-video-safety',about:me,reason:_reason,at:Date.now(),note:'',screen:'video_call',priority:'high',context:''});
      await logActivity(me,'video_safety_block',_reason)}catch(e){}
     broadcastPresence(me);
     return send(res,200,{ok:true,suspended:true,blocked:true,blocked_until:Number(u.suspended_until),account_status:'suspended',error:'You are blocked by Team Souls for 7 days.'})}
   if(url==='/report'&&me){
     const about=String(d.about||'');if(!about||about===me)return send(res,400,{error:'Invalid report'});
     const target=await getUser(about);if(!target)return send(res,404,{error:'User not found'});
-    let already=false,count=0;
+    const reason=String(d.reason||'Other').slice(0,200),note=String(d.note||'').slice(0,500);
+    const screen=['profile','chat','chat_message','video_call','discovery'].includes(String(d.screen||''))?String(d.screen):'profile';
+    const priority=/underage|nudity|sexual/i.test(reason)?'high':'normal';
+    let context='';
+    if(screen==='chat'||screen==='chat_message'){try{let msgs=[];
+      if(pg)msgs=await q('SELECT from_id,text,at FROM soul_messages WHERE (from_id=$1 AND to_id=$2) OR (from_id=$2 AND to_id=$1) ORDER BY at DESC LIMIT 5',[me,about]);
+      else msgs=db.messages.filter(m=>(m.from_id===me&&m.to_id===about)||(m.from_id===about&&m.to_id===me)).sort((a,b)=>b.at-a.at).slice(0,5);
+      context=msgs.reverse().map(m=>(String(m.from_id)===String(me)?'Reporter: ':'Reported: ')+String(m.text||'').slice(0,300)).join('\n')}catch(e){}}
+    let already=false,count=0;const now=Date.now();
     if(pg){already=(await q('SELECT 1 FROM soul_reports WHERE from_id=$1 AND about=$2',[me,about])).length>0;
-      if(!already)await q('INSERT INTO soul_reports VALUES($1,$2,$3,$4,$5)',[Date.now()+'-'+me,me,about,String(d.reason||'').slice(0,500),Date.now()]);
+      if(already)await q('UPDATE soul_reports SET reason=$3,note=$4,screen=$5,priority=$6,context=$7,at=$8 WHERE from_id=$1 AND about=$2',[me,about,reason,note,screen,priority,context,now]);
+      else await q('INSERT INTO soul_reports(id,from_id,about,reason,at,note,screen,priority,context) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[now+'-'+me,me,about,reason,now,note,screen,priority,context]);
       count=Number((await q('SELECT count(DISTINCT from_id) c FROM soul_reports WHERE about=$1',[about]))[0].c)}
-    else{already=db.reports.some(r=>r.from_id===me&&r.about===about);
-      if(!already)db.reports.push({id:Date.now()+'',from_id:me,about,reason:String(d.reason||'').slice(0,500),at:Date.now()});
+    else{const ex=db.reports.find(r=>r.from_id===me&&r.about===about);already=!!ex;
+      if(ex)Object.assign(ex,{reason,note,screen,priority,context,at:now});
+      else db.reports.push({id:now+'',from_id:me,about,reason,at:now,note,screen,priority,context});
       count=new Set(db.reports.filter(r=>r.about===about).map(r=>r.from_id)).size}
-    /* Report/Block automatic-a account delete/suspend pannaadhu.
-       Report Admin dashboard-ku pogum; Admin review panni delete/suspend/restore
-       panna mattum dhaan action nadakkum. */
-    await logActivity(about,'report','Report received ('+count+' unique) — Admin review pending');
-    return send(res,200,{ok:true,already,report_count:count,suspended:false,admin_review:true})}
+    const review=count>=5;
+    if(review){target.report_review=1;await saveUser(target);
+      await logActivity(about,'report_alert','ADMIN ALERT: '+count+' unique reports — account marked for review')}
+    await logActivity(about,'report','Report received ('+count+' unique, '+priority+' priority, '+screen+') — Admin review pending');
+    /* Reporter anonymous: reported user-ku endha notification-um pogadhu. */
+    return send(res,200,{ok:true,already,report_count:count,priority,review,suspended:false,admin_review:true})}
   if(url==='/me'&&me){const u=await getUser(me);if(!u)return send(res,404,{error:'not found'});return send(res,200,{user:pub(u,true,null,true)})}
   /* v11.59: own verification photos mattum, profile selfie match check-ku.
      Login panna user-oda sondha selfie+frame dhaan varum, vera yarudhum illa. */
@@ -1513,9 +1529,10 @@ const server=http.createServer((req,res)=>{
     const u=await getUser(d.id);if(!u)return send(res,404,{error:'User not found'});
     if(d.action==='delete'||d.action==='approve-delete'){await hardDeleteUser(u.id);return send(res,200,{ok:true,deleted:true})}
     else if(d.action==='reject-delete'){u.account_status='active';await saveUser(u);await notify(u.id,'Your delete request was rejected by Admin. Your account is active.');return send(res,200,{ok:true,account_status:'active'})}
-    else if(d.action==='restore'){u.account_status='active';u.suspended_until=0;
+    else if(d.action==='restore'){u.account_status='active';u.suspended_until=0;u.report_review=0;
       if(pg)await q('DELETE FROM soul_reports WHERE about=$1',[u.id]);else db.reports=db.reports.filter(r=>r.about!==u.id);
       await notify(u.id,'Your Souls account has been restored. Welcome back!')}
+    else if(d.action==='warn'){await notify(u.id,'Warning from Team Souls: please follow Souls rules. Repeated violations may suspend your account.',{kind:'admin_warning'});await logActivity(u.id,'admin_warn','Admin warning sent');return send(res,200,{ok:true,warned:true})}
     else if(d.action==='suspend'){u.account_status='suspended';u.suspended_until=0;u.avail='off';await saveUser(u);await notify(u.id,'Your account is suspended by Admin. Please contact Help & Support.',{kind:'account_suspended'});return send(res,200,{ok:true,account_status:u.account_status})} /* v12.88 Hari: suspend udane app-la centre popup + auto logout */
     else return send(res,400,{error:'invalid action'});
     await saveUser(u);return send(res,200,{ok:true,account_status:u.account_status})}
@@ -1602,8 +1619,8 @@ const server=http.createServer((req,res)=>{
       reports:await (async()=>{let rows=pg?await q('SELECT * FROM soul_reports ORDER BY at DESC LIMIT 200'): [...db.reports].sort((a,b)=>b.at-a.at);
         const byId={};users.forEach(u=>byId[u.id]=u.name);
         const groups={};rows.forEach(r=>{if(!groups[r.about])groups[r.about]={about:r.about,name:byId[r.about]||r.about,reporters:new Set(),reasons:[],latest:0};
-          groups[r.about].reporters.add(r.from_id);groups[r.about].reasons.push({from:byId[r.from_id]||r.from_id,reason:r.reason,at:Number(r.at)});groups[r.about].latest=Math.max(groups[r.about].latest,Number(r.at))});
-        return Object.values(groups).map(g=>({about:g.about,name:g.name,count:g.reporters.size,reasons:g.reasons,latest:g.latest})).sort((a,b)=>b.count-a.count||b.latest-a.latest)})(),
+          groups[r.about].reporters.add(r.from_id);groups[r.about].reasons.push({from:byId[r.from_id]||r.from_id,reason:r.reason,note:r.note||'',screen:r.screen||'',priority:r.priority||'normal',context:r.context||'',at:Number(r.at)});if(r.priority==='high')groups[r.about].priority='high';groups[r.about].latest=Math.max(groups[r.about].latest,Number(r.at))});
+        return Object.values(groups).map(g=>{const tu=users.find(u=>String(u.id)===String(g.about))||{};return {about:g.about,name:g.name,count:g.reporters.size,reasons:g.reasons,latest:g.latest,priority:g.priority||'normal',review:g.reporters.size>=5||Number(tu.report_review||0)===1,alert:g.reporters.size>=5}}).sort((a,b)=>((b.priority==='high')-(a.priority==='high'))||b.count-a.count||b.latest-a.latest)})(),
       users:users.map(u=>({id:u.id,account_status:u.account_status||'active',age:ageOfUser(u),name:u.name,phone:u.phone,email:u.email,gender:u.gender,lang:u.lang,dob:u.dob,avatar:u.avatar||'',verify_status:u.verify_status||'pending',voice_score:u.voice_score,voice_pitch:u.voice_pitch,coins:u.coins,earn:u.earn,joined:Number(u.at||0),last_seen:presenceSource(u).at,presence:presenceOfUser(u)}))})}
   if(url==='/admin'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});
     return res.end(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
@@ -1654,7 +1671,7 @@ return bar+rows+recent})()+'<h2>Premium / Hearts Purchases</h2>'+((d.purchases||
 +'<section id=tab-verify style="display:none"><h2>Verification Review</h2><p class=small>Ella verification details-um inga varum. Selfie + live video frame paathu Approve / Reject pannunga. Approve pannina mattum Verified badge + You are verified message varum; adhuku munnadi rendu-me varadhu. Re-verify click pannina andha user app-la Re-verification popup vandhu verification page open aagum, badge re-approve varaikkum irukkadhu. Approve/Reject pannina 12 hours-ku apram verification photo automatic-a delete aayidum — photo store panna maattom (storage free), badge pogadhu.</p>'+((d.verifications||[]).length?d.verifications.map(function(v){return '<div class=row><div><b>'+esc(v.name)+'</b> — '+esc(v.gender)+' · Age '+v.age+' · '+esc(v.lang)+'<div class=small>'+esc(v.phone)+' · '+esc(v.email||'')+' · '+esc(v.status)+' · '+esc(v.reason)+' · Video '+v.seconds+' sec · '+fmt(v.at)+'</div><div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">'+(v.selfie?'<figure style="margin:0"><img src="'+v.selfie+'" style="width:150px;height:150px;object-fit:cover;border-radius:16px"><figcaption class=small>Selfie</figcaption></figure>':'<span class=small>No selfie</span>')+(v.frame?'<figure style="margin:0"><img src="'+v.frame+'" style="width:150px;height:150px;object-fit:cover;border-radius:16px"><figcaption class=small>Live video frame</figcaption></figure>':'<span class=small>No video frame</span>')+'</div></div><div>'+(v.status==='pending'?'<button class=green onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="approve">Approve ✓ Verified Badge</button> <button class=gold onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="reverify">Re-verify</button> <button class=red onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="reject">Reject</button>':'<b>'+esc(v.status)+'</b>'+(v.status==='approved'?' <button class=gold onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="reverify">Re-verify</button> <button class=red onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="reject">Remove Badge</button>':(v.status!=='reverify'?' <button class=gold onclick="verifyUser(this.dataset.id,this.dataset.action)" data-id="'+v.user_id+'" data-action="reverify">Re-verify</button>':'')))+'</div></div>'}).join(''):'<p>No verification submissions yet.</p>')+'</section>'
 +'<section id=tab-photos style="display:none"><h2>Profile Photo Review</h2><p class=small>Profile photo-vum verification selfie-vum ore person-a-nu compare pannunga. Same real person-na Approve — Verified badge varum. AI / cat / dog / cartoon / vera person-na Reject. Pending photo public profile-la theriyaadhu, badge-um varadhu.</p>'+((d.photo_reviews||[]).length?d.photo_reviews.map(function(x){var img=function(src,label){return src?'<figure style="margin:0;text-align:center"><img src="'+src+'" style="width:120px;height:120px;object-fit:cover;border-radius:16px"><figcaption class=small>'+label+'</figcaption></figure>':'<figure style="margin:0;text-align:center"><div style="width:120px;height:120px;border-radius:16px;background:#f3e2d3;display:flex;align-items:center;justify-content:center" class=small>No photo</div><figcaption class=small>'+label+'</figcaption></figure>'};return '<div class=row><div><b>'+esc(x.name)+'</b> — '+esc(x.gender)+' · Photo: <b>'+esc(x.status)+'</b> · Verification: <b>'+esc(x.verify_status||'pending')+'</b><div class=small>'+esc(x.phone)+' '+esc(x.email||'')+' · Face check: '+esc(JSON.stringify(x.checks||[]))+'</div><div style="display:flex;gap:10px;margin-top:8px;flex-wrap:wrap">'+img((x.photos||[])[0],'Profile photo')+img(x.ver_selfie,'Verification selfie')+img(x.ver_frame,'Verification video frame')+'</div></div><div><button class=green onclick="photoReview(this.dataset.id,this.dataset.action)" data-id="'+x.id+'" data-action="approve">Approve ✓ Verified Badge</button> <button class=red onclick="photoReview(this.dataset.id,this.dataset.action)" data-id="'+x.id+'" data-action="reject">Reject Fake/AI/Animal</button></div></div>'}).join(''):'<p>No profile photos yet.</p>')+'</section>'
 +'<section id=tab-withdraw style="display:none"><h2>UPI Withdraw Requests</h2><p class=small>UPI ID-ku payment anuppittu Mark Paid pannunga. Reject panna amount user earnings-ku thirumba pogum.</p>'+((d.withdrawals||[]).length?d.withdrawals.map(function(w){return '<div class=row><div><b>'+esc(w.name)+'</b> — Rs.'+Number(w.amount).toFixed(2)+'<div class=small>'+esc(w.phone)+' · UPI: <b>'+esc(w.upi_id)+'</b> · '+esc(w.status)+' · '+fmt(w.at)+'</div></div><div>'+(w.status==='pending'?'<button class=green onclick="withdrawAction(this.dataset.id,this.dataset.action)" data-id="'+w.id+'" data-action="paid">Mark Paid</button> <button class=red onclick="withdrawAction(this.dataset.id,this.dataset.action)" data-id="'+w.id+'" data-action="reject">Reject</button>':'<b>'+esc(w.status)+'</b>')+'</div></div>'}).join(''):'<p>No withdraw requests.</p>')+'</section>'
-+'<section id=tab-reports style="display:none"><h2>Report Review</h2><p class=small>Report vandha account automatic-a delete/suspend aagaadhu. Neenga review panni Delete / Suspend / Restore pannunga.</p>'+((d.reports||[]).length?d.reports.map(function(r){return '<div class=row><div><b>'+esc(r.name)+'</b> — '+r.count+' unique reports<div class=small>'+r.reasons.map(function(x){return '• '+esc(x.from)+': '+esc(x.reason)}).join('<br>')+'</div></div><div><button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete">Delete</button> <button class=soft onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="suspend">Suspend</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore">Restore</button></div></div>'}).join(''):'<p>No reports.</p>')+'</section>';
++'<section id=tab-reports style="display:none"><h2>Report Review</h2><p class=small>Underage / nudity reports HIGH priority first. 5+ unique reports = ADMIN ALERT + account marked for review. Reporter peru reported user-ku theriyaadhu.</p>'+((d.reports||[]).length?d.reports.map(function(r){return '<div class=row><div><b>'+esc(r.name)+'</b> — '+r.count+' unique reports '+(r.priority==='high'?'<b style="color:#b91c1c">🔴 HIGH PRIORITY</b>':'')+(r.review?' <b style="color:#b91c1c">⚠ REVIEW / ALERT</b>':'')+'<div class=small>'+r.reasons.map(function(x){return '• '+esc(x.from)+': '+esc(x.reason)+' ['+esc(x.screen||'profile')+' · '+fmt(x.at)+']'+(x.note?'<br>Note: '+esc(x.note):'')+(x.context?'<br><pre style="white-space:pre-wrap;margin:4px 0">'+esc(x.context)+'</pre>':'')}).join('<br>')+'</div></div><div><button class=gold onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="warn">Warn</button> <button class=soft onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="suspend">Suspend</button> <button class=red onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="delete">Block/Delete</button> <button class=green onclick="account(this.dataset.id,this.dataset.action)" data-id="'+r.about+'" data-action="restore">Restore</button></div></div>'}).join(''):'<p>No reports.</p>')+'</section>';
 renderUsers()}
 function renderUsers(){var q=(document.getElementById('q').value||'').toLowerCase();
 var list=D.users.filter(function(u){return !q||(u.name+' '+u.phone+' '+u.id+' '+(u.email||'')).toLowerCase().includes(q)});

@@ -715,12 +715,12 @@ const DELETE_ACCOUNT_PAGE=`<!doctype html>
 <title>Delete Account - Souls</title>
 <meta name="description" content="Request deletion of your Souls account.">
 <style>
-*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:#FFF6EE;color:#33202A;margin:0;line-height:1.65}
+*{box-sizing:border-box}html,body{width:100%;max-width:100%;overflow-x:hidden}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background:#FFF6EE;color:#33202A;margin:0;line-height:1.65}
 .hero{background:linear-gradient(160deg,#571C33,#7A2A47);color:#FFF6EE;text-align:center;padding:46px 20px 40px}
 .logo{width:96px;height:96px;object-fit:contain;background:#FBF6EE;border-radius:50%;padding:12px}
 .hero h1{font-family:Georgia,'Times New Roman',serif;font-size:clamp(34px,8vw,50px);line-height:1.12;margin:14px 0 8px}
 .hero p{max-width:680px;margin:0 auto;color:#F3DCC8}
-.wrap{max-width:760px;margin:0 auto;padding:30px 18px 12px}
+.wrap{width:100%;max-width:760px;margin:0 auto;padding:30px 18px 12px}
 .card{background:#fff;border:1px solid #F0DCD2;border-radius:22px;padding:26px;box-shadow:0 10px 30px rgba(87,28,51,.08);margin-bottom:20px}
 h2{font-family:Georgia,'Times New Roman',serif;color:#571C33;font-size:27px;line-height:1.25;margin:0 0 12px}
 p,li{color:#5B4350}ul{padding-left:22px;margin:10px 0}
@@ -736,9 +736,9 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .msg.success{display:block;background:#EAF7EE;color:#176B35;border:1px solid #BFE3CB}
 .note{background:#FBF6EE;border:1px solid #EFD8C8;border-radius:16px;padding:16px}
 a{color:#571C33;font-weight:700;word-break:break-word}
-footer{background:#571C33;color:#F3DCC8;text-align:center;padding:32px 20px;margin-top:36px}
-footer a{color:#FFF6EE;margin:0 10px;text-decoration:none;white-space:nowrap}
-footer .links{line-height:2.3;margin-bottom:10px}
+footer{width:100%;max-width:100%;overflow:hidden;background:#571C33;color:#F3DCC8;text-align:center;padding:32px 16px;margin-top:36px}
+footer a{color:#FFF6EE;margin:0;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+footer .links{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 18px;line-height:1.8;margin-bottom:12px}
 @media(max-width:560px){.card{padding:22px 18px}.hero{padding:38px 16px 34px}}
 </style></head><body>
 <header class="hero">
